@@ -55,6 +55,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+ "tungstenite",
  "uuid",
 ]
 

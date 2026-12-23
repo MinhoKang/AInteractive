@@ -91,8 +91,137 @@ pub fn local_port(origin: &str, ports: Ports) -> Result<u16> {
     Ok(port)
 }
 
+fn model(id: &Value, agent: &Value) -> Result<()> {
+    let s = string(id, 128)?;
+    if s != id
+        || !matches_pattern!(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$", s)
+        || (agent == "gemini" && !matches_pattern!(r"(?i)^gemini-[a-z0-9]", s))
+        || (agent == "codex" && matches_pattern!(r"(?i)^gemini", s))
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+pub fn worker_model(worker: &Value) -> &str {
+    match worker["model"].as_str().unwrap_or_default() {
+        "" if worker["agent"] == "gemini" => "gemini-4-neon-high",
+        id => id,
+    }
+}
+
+fn effort(value: &Value) -> bool {
+    matches!(
+        value.as_str(),
+        Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh")
+    )
+}
+
+pub(crate) fn agent(v: &Value) -> Result<()> {
+    fields(v, "agent model effort")?;
+    if v["model"] != "" {
+        model(&v["model"], &v["agent"])?;
+    }
+    match v["agent"].as_str() {
+        Some("codex") if v["effort"] == "" || effort(&v["effort"]) => Ok(()),
+        Some("gemini") if v["effort"] == "" => Ok(()),
+        _ => Err(INVALID),
+    }
+}
+
+pub fn limit(v: &Value) -> Result<u64> {
+    v.as_u64().filter(|n| (1..=8).contains(n)).ok_or(INVALID)
+}
+
+pub fn settings(project: &Value) -> Result<Value> {
+    let codex = json!({"agent":"codex","model":"","effort":""});
+    let mut v = project.get("execution").cloned().unwrap_or_else(
+        || json!({"orchestrator":codex,"mode":"fixed","workers":[codex],"backend":"herdr"}),
+    );
+    execution(&v)?;
+    let obj = v.as_object_mut().ok_or(INVALID)?;
+    let lead = obj.entry("lead").or_insert(codex);
+    if lead["agent"] == "gemini" && lead["model"] == "" {
+        lead["model"] = json!("gemini-4-neon-high");
+    }
+    obj.entry("maxLeads").or_insert(json!(1));
+    obj.entry("maxWorkersPerLead").or_insert(json!(1));
+    Ok(v)
+}
+
+pub fn execution(v: &Value) -> Result<()> {
+    fields(
+        v,
+        "orchestrator mode workers backend lead maxLeads maxWorkersPerLead",
+    )?;
+    if let Some(lead) = v.get("lead") {
+        agent(lead)?;
+    }
+    for key in ["maxLeads", "maxWorkersPerLead"] {
+        if let Some(n) = v.get(key) {
+            limit(n)?;
+        }
+    }
+    agent(&v["orchestrator"])?;
+    let workers = v["workers"].as_array().ok_or(INVALID)?;
+    if v["orchestrator"]["agent"] != "codex"
+        || v["backend"] != "herdr"
+        || !matches!(v["mode"].as_str(), Some("fixed" | "priority" | "usage"))
+        || !(1..=8).contains(&workers.len())
+        || (v["mode"] == "fixed" && workers.len() != 1)
+    {
+        return Err(INVALID);
+    }
+    for (i, worker) in workers.iter().enumerate() {
+        agent(worker)?;
+        if workers[..i].iter().any(|prev| {
+            prev["agent"] == worker["agent"]
+                && prev["effort"] == worker["effort"]
+                && worker_model(prev) == worker_model(worker)
+        }) {
+            return Err(INVALID);
+        }
+    }
+    Ok(())
+}
+
+pub fn catalog(v: &Value) -> Result<()> {
+    fields(v, "agents")?;
+    let agents = v["agents"]
+        .as_array()
+        .filter(|a| a.len() <= 2)
+        .ok_or(INVALID)?;
+    for (i, a) in agents.iter().enumerate() {
+        fields(a, "agent available models remaining resetAt")?;
+        if !matches!(a["agent"].as_str(), Some("codex" | "gemini"))
+            || agents[..i].iter().any(|prev| prev["agent"] == a["agent"])
+            || !a["available"].is_boolean()
+            || a.get("remaining")
+                .is_none_or(|n| !n.is_null() && n.as_u64().is_none_or(|n| n > 100))
+            || a.get("resetAt")
+                .is_none_or(|n| !n.is_null() && n.as_u64().is_none_or(|n| n > 253402300799))
+        {
+            return Err(INVALID);
+        }
+        for m in a["models"]
+            .as_array()
+            .filter(|m| m.len() <= 512)
+            .ok_or(INVALID)?
+        {
+            fields(m, "id name efforts")?;
+            model(&m["id"], &a["agent"])?;
+            string(&m["name"], 256)?;
+            let efforts = m["efforts"].as_array().ok_or(INVALID)?;
+            if efforts.len() > 6 || !efforts.iter().all(effort) {
+                return Err(INVALID);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn project(body: &Value, previous: Option<&Value>, ports: Ports) -> Result<Value> {
-    fields(body, "name origin root threadId threadName")?;
+    fields(body, "name origin root threadId threadName execution")?;
     let changes = body.as_object().ok_or(INVALID)?;
     if changes.is_empty() {
         return Err(INVALID);
@@ -108,10 +237,13 @@ pub fn project(body: &Value, previous: Option<&Value>, ports: Ports) -> Result<V
     let origin = string(&p["origin"], 120)?;
     let origin = origin.strip_suffix('/').unwrap_or(origin);
     local_port(origin, ports)?;
-    Ok(
-        json!({"id":p["id"],"name":string(&p["name"],120)?,"threadName":string(&p["threadName"],256)?,
-        "origin":origin,"threadId":thread,"root":repo_root(&p["root"])?}),
-    )
+    let mut result = json!({"id":p["id"],"name":string(&p["name"],120)?,"threadName":string(&p["threadName"],256)?,
+        "origin":origin,"threadId":thread,"root":repo_root(&p["root"])?});
+    if let Some(settings) = p.get("execution") {
+        execution(settings)?;
+        result["execution"] = settings.clone();
+    }
+    Ok(result)
 }
 
 fn dimensions(input: &Value, keys: &str) -> Result<Value> {
@@ -234,8 +366,22 @@ fn flat_target(t: &Value, allowed: &str) -> Result<Value> {
     Ok(result)
 }
 
+pub fn checks(value: &Value) -> Result<()> {
+    for c in value.as_array().filter(|a| a.len() <= 64).ok_or(INVALID)? {
+        fields(c, "name status")?;
+        string(&c["name"], 256)?;
+        if !matches!(c["status"].as_str(), Some("passed" | "failed" | "skipped")) {
+            return Err(INVALID);
+        }
+    }
+    Ok(())
+}
+
 pub fn report(e: &Value, root: &str) -> Result<()> {
-    fields(e, "eventId status message terminalId files checks")?;
+    fields(
+        e,
+        "eventId status message terminalId files checks worker nextRound round",
+    )?;
     if !matches_pattern!(
         r"^[a-zA-Z0-9_.-]{1,128}$",
         e["eventId"].as_str().ok_or(INVALID)?
@@ -261,32 +407,65 @@ pub fn report(e: &Value, root: &str) -> Result<()> {
         return Err(INVALID);
     }
     string(&e["message"], 4000)?;
-    if let Some(checks) = e.get("checks") {
-        for c in checks.as_array().filter(|a| a.len() <= 64).ok_or(INVALID)? {
-            fields(c, "name status")?;
-            string(&c["name"], 256)?;
-            if !matches!(c["status"].as_str(), Some("passed" | "failed" | "skipped")) {
-                return Err(INVALID);
-            }
+    if let Some(values) = e.get("checks") {
+        checks(values)?;
+    }
+    if let Some(w) = e.get("worker") {
+        fields(w, "agent model reason summary checks")?;
+        if !matches!(w["agent"].as_str(), Some("codex" | "gemini")) {
+            return Err(INVALID);
         }
+        if w["model"] != "" {
+            model(&w["model"], &w["agent"])?;
+        }
+        string(&w["reason"], 1024)?;
+        string(&w["summary"], 4000)?;
+        checks(&w["checks"])?;
+    }
+    if e.get("nextRound").is_some_and(|v| v != true) || e.get("round").is_some_and(|v| !v.is_u64())
+    {
+        return Err(INVALID);
     }
     if let Some(files) = e.get("files") {
-        for f in files.as_array().filter(|a| a.len() <= 128).ok_or(INVALID)? {
-            let file = string(f, 512)?;
-            if file != f || file.contains(['\\', ':', '\r', '\n']) {
+        paths(files, root, e.get("worker").is_some())?;
+    }
+    Ok(())
+}
+
+pub fn paths(files: &Value, root: &str, ui: bool) -> Result<()> {
+    let files = files.as_array().filter(|a| a.len() <= 128).ok_or(INVALID)?;
+    for (i, f) in files.iter().enumerate() {
+        let file = string(f, 512)?;
+        if file != f
+            || file.contains(['\\', ':', '\r', '\n'])
+            || files[..i].contains(f)
+            || (ui
+                && (!matches_pattern!(
+                    r"^src/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(?:tsx?|jsx?|css|vue|svelte)$",
+                    file
+                ) || matches_pattern!(
+                    r"(?i)(^|/)(node_modules|env|secrets?|credentials?|token|auth|password|config|key)([./]|$)",
+                    file
+                )))
+        {
+            return Err(INVALID);
+        }
+        let mut path = PathBuf::from(root);
+        for part in file.split('/') {
+            if matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git") {
                 return Err(INVALID);
             }
-            let mut path = PathBuf::from(root);
-            for part in file.split('/') {
-                if matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git") {
+            path.push(part);
+            match path.symlink_metadata() {
+                Ok(meta)
+                    if meta.is_symlink()
+                        || (meta.is_file()
+                            && std::os::unix::fs::MetadataExt::nlink(&meta) != 1) =>
+                {
                     return Err(INVALID);
                 }
-                path.push(part);
-                match path.symlink_metadata() {
-                    Ok(meta) if meta.is_symlink() => return Err(INVALID),
-                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(INVALID),
-                    _ => {}
-                }
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(INVALID),
+                _ => {}
             }
         }
     }

@@ -123,16 +123,18 @@ impl Credentials {
         Ok(d)
     }
 
-    pub fn api(&self, event: Option<&Value>) -> Result<Value> {
+    pub fn api(&self, post: Option<(&str, &Value)>) -> Result<Value> {
         const LIMIT: u64 = 4 * 1024 * 1024;
         let client = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
             .build()?;
         let url = format!("{}/internal/tasks/{}", self.api_url, self.id);
-        let request = match event {
+        let request = match post {
             None => client.get(url),
-            Some(body) => client.post(format!("{url}/events")).body(body.to_string()),
+            Some((action, body)) => client
+                .post(format!("{url}/{action}"))
+                .body(body.to_string()),
         };
         let response = request
             .timeout(Duration::from_secs(10))

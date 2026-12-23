@@ -160,13 +160,23 @@ print while <$file>;
                 self.detail.to_string()
             } else {
                 assert_eq!(request.method(), &Method::Post);
-                assert_eq!(request.url(), format!("{url}/events"));
+                let v3 = self.detail["annotation"]["workflowVersion"] == 3;
+                let action = if v3 { "delegate" } else { "events" };
+                assert_eq!(request.url(), format!("{url}/{action}"));
                 let event: Value = serde_json::from_reader(request.as_reader()).unwrap();
                 assert!(!event.to_string().contains(TOKEN));
                 self.posts.push(event.clone());
                 let a = &mut self.detail["annotation"];
-                if !matches!(self.reply, Reply::DropBeforeSave) {
-                    for k in ["status", "files", "checks", "terminalId"] {
+                if v3 {
+                    a["status"] = json!("in_progress");
+                } else if !matches!(self.reply, Reply::DropBeforeSave) {
+                    if event["nextRound"] == true {
+                        a["round"] = json!(a["round"].as_u64().unwrap_or(0) + 1);
+                        for field in ["terminalId", "worker"] {
+                            a.as_object_mut().unwrap().shift_remove(field);
+                        }
+                    }
+                    for k in ["status", "files", "checks", "terminalId", "worker"] {
                         if !event[k].is_null() {
                             a[k] = event[k].clone();
                         }
@@ -203,6 +213,11 @@ print while <$file>;
         self.invoke(cmd, args, false);
     }
     fn attach(&mut self) {
+        write(
+            &self.dir.join("request.txt"),
+            "제공된 UI 원본만 분석하세요.",
+            0o600,
+        );
         let a = &mut self.detail["annotation"];
         a["status"] = json!("in_progress");
         a["terminalId"] = json!(format!("ai-{}", &sha(REF)[..24]));
@@ -217,6 +232,7 @@ print while <$file>;
 #[test]
 fn launch_forwards_the_whole_selection_in_one_request() {
     let mut f = Fixture::new("project with spaces");
+    f.detail["annotation"]["workflowVersion"] = json!(2);
     let button = |label: &str, component: &str, x: u32| {
         json!({
             "path":"/chat","viewport":{"width":800,"height":600},
@@ -232,14 +248,16 @@ fn launch_forwards_the_whole_selection_in_one_request() {
     assert_eq!(f.ai("claim", &[])["annotation"]["target"], target);
     f.ai("launch", &[]);
     let request = read(&f.dir.join("request.txt"));
-    let data: Value = serde_json::from_str(request.lines().last().unwrap()).unwrap();
+    let data: Value = serde_json::from_str(&request).unwrap();
+    assert_eq!(data["version"], 2);
     assert_eq!(data["target"], target);
     assert_eq!(read(&f.base.join("hc.log")).lines().count(), 1);
 }
 
 #[test]
-fn claim_question_round_apply_retry_verify() {
+fn claim_question_round_direct_edit_rework_verify() {
     let mut f = Fixture::new("project with spaces");
+    f.detail["annotation"]["workflowVersion"] = json!(2);
     let initial = f.detail.clone();
     assert_eq!(f.ai("status", &[]), initial);
     assert_eq!(f.ai("claim", &[])["claimed"], true);
@@ -259,16 +277,26 @@ fn claim_question_round_apply_retry_verify() {
     assert_eq!(f.ai("launch", &[])["terminalId"], terminal);
     assert_eq!(f.ai("launch", &[])["started"], false);
     let request = read(&f.dir.join("request.txt"));
-    assert!(request.contains("sha256") && !request.contains(TOKEN));
+    assert!(!request.contains(TOKEN));
+    assert_eq!(request.lines().count(), 1);
+    let default = json!({"agent":"codex","model":"","effort":""});
     assert_eq!(
-        request.lines().last().unwrap(),
-        r#"{"body":"$(명령) 색상","target":{"label":"전송"},"clarification":""}"#
+        serde_json::from_str::<Value>(&request).unwrap(),
+        json!({
+            "version":2,"body":"$(명령) 색상","target":{"label":"전송"},"clarification":"",
+            "execution":{"mode":"fixed","backend":"herdr","orchestrator":default,"workers":[default]}
+        })
     );
-    assert_eq!(f.ai("wait", &[]), "ok");
-    assert_eq!(f.ai("read", &[]), "ok");
+    for cmd in ["wait", "read"] {
+        assert_eq!(f.ai(cmd, &[])["status"], "pending");
+    }
+    f.reject("verify", &[]);
+    f.reject("complete", &["완료", "passed=화면 | gray=black"]);
     let question = json!({"question":"어떤 색인가요?"});
     f.result(question.clone());
     assert_eq!(f.ai("read", &[]), question);
+    assert_eq!(f.detail["annotation"]["status"], "needs_input");
+    assert!(!f.posts.last().unwrap().to_string().contains("어떤 색"));
     f.ai("needs_input", &[]);
     f.ai("needs_input", &[]);
     let last = f.posts.last().unwrap()["eventId"]
@@ -309,6 +337,146 @@ fn claim_question_round_apply_retry_verify() {
         assert_eq!(lines.next().unwrap(), format!("read\t--lines\t50\t{name}"));
     }
     assert_eq!(lines.next(), None);
+    let file = f.root.join("src/app.css");
+    let raw = proposal("src/app.css").to_string();
+    write(&round.join("result.json"), &raw, 0o600);
+    f.reject("proposal", &[]);
+    f.reject("apply", &[&sha(&raw)]);
+    f.reject("read", &[]);
+    assert_eq!(read(&file), ORIGINAL);
+    let mut edit = json!({"status":"edited","agent":"codex","model":"gpt-5","reason":"고정",
+        "summary":"색상 수정","files":["src/app.css"],"checks":[{"name":"스타일","status":"failed"}]});
+    write(&file, UPDATED, 0o640);
+    write(&round.join("result.json"), &edit.to_string(), 0o600);
+    f.reply = Reply::DropAfterSave;
+    f.reject("wait", &[]);
+    f.reply = Reply::Normal;
+    let n = f.posts.len();
+    assert_eq!(f.ai("read", &[]), edit);
+    assert_eq!(f.posts.len(), n);
+    assert_eq!(f.detail["annotation"]["worker"]["checks"], edit["checks"]);
+    assert!(f.detail["annotation"]["checks"].is_null());
+    f.reject("verify", &[]);
+    f.reject("rework", &[]);
+    let feedback = "대비를 더 높여 주세요";
+    assert_eq!(
+        f.ai("rework", &[feedback])["terminalId"],
+        format!("{terminal}-2")
+    );
+    f.reject("verify", &[]);
+    assert_eq!(f.ai("read", &[])["status"], "pending");
+    f.reject("rework", &[feedback]);
+    let round = f.dir.join("round-2");
+    let req: Value = serde_json::from_str(&read(&round.join("request.txt"))).unwrap();
+    assert_eq!(req["clarification"], feedback);
+    edit["summary"] = json!("대비 추가 수정");
+    edit["checks"][0]["status"] = json!("passed");
+    write(&round.join("result.json"), &edit.to_string(), 0o600);
+    assert_eq!(f.ai("read", &[]), edit);
+    f.ai("verify", &[]);
+    assert_eq!(
+        f.ai("complete", &["완료", "passed=화면 | gray=black"])["status"],
+        "review_required"
+    );
+    assert_eq!(read(&file), UPDATED);
+    assert!(!f.dir.join("apply.json").exists());
+}
+
+#[test]
+fn v3_only_delegates_or_answers_and_reads_without_claiming() {
+    let mut f = Fixture::new("project");
+    f.detail["annotation"]["workflowVersion"] = json!(3);
+    for cmd in ["claim", "status", "get", "wait"] {
+        assert_eq!(f.ai(cmd, &[]), f.detail);
+    }
+    assert_eq!(fs::read_dir(&f.dir).unwrap().count(), 1);
+    for cmd in [
+        "start",
+        "launch",
+        "rework",
+        "progress",
+        "needs_input",
+        "read",
+        "proposal",
+        "apply",
+        "verify",
+        "complete",
+        "fail",
+        "answer",
+        "delegate",
+    ] {
+        f.reject(cmd, &["우회"]);
+    }
+    assert!(f.posts.is_empty());
+    f.detail["annotation"]["status"] = json!("uncertain");
+    assert_eq!(f.ai("delegate", &[])["status"], "in_progress");
+    f.reject("delegate", &[]);
+    f.reject("answer", &["답"]);
+    f.detail["annotation"]["status"] = json!("needs_input");
+    f.reject("answer", &[TOKEN]);
+    f.reject("answer", &[" "]);
+    f.reject("answer", &["a", "b"]);
+    assert_eq!(f.ai("answer", &["선택 없음"])["status"], "in_progress");
+    assert_eq!(f.posts, vec![json!({}), json!({"answer":"선택 없음"})]);
+    assert!(!f.base.join("hc.log").exists());
+}
+
+#[test]
+fn unknown_versions_do_not_launch() {
+    let mut f = Fixture::new("project");
+    f.detail["annotation"]["status"] = json!("in_progress");
+    for version in [Value::Null, json!("2"), json!(0), json!(4)] {
+        f.detail["annotation"]["workflowVersion"] = version;
+        f.reject("launch", &[]);
+    }
+    assert!(!f.dir.join("request.txt").exists() && !f.base.join("hc.log").exists());
+    assert!(f.posts.is_empty());
+    f.detail["annotation"]["workflowVersion"] = json!(1);
+    f.ai("launch", &[]);
+    assert!(read(&f.dir.join("request.txt")).starts_with("제공된 UI 원본만 분석하세요."));
+}
+
+#[test]
+fn legacy_apply_retry_verify() {
+    let mut f = Fixture::new("project");
+    assert_eq!(f.ai("claim", &[])["claimed"], true);
+    let terminal = format!("ai-{}", &sha(REF)[..24]);
+    assert_eq!(f.ai("launch", &[])["terminalId"], terminal);
+    assert_eq!(f.ai("launch", &[])["started"], false);
+    assert_eq!(f.ai("wait", &[]), "ok");
+    let question = json!({"question":"어떤 색인가요?"});
+    f.result(question.clone());
+    assert_eq!(f.ai("read", &[]), question);
+    assert_eq!(f.detail["annotation"]["status"], "in_progress");
+    f.ai("needs_input", &[]);
+    let last = f.posts.last().unwrap()["eventId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(f.ai("start", &[])["claimed"], true);
+    assert_eq!(
+        f.posts.last().unwrap()["eventId"],
+        format!("{terminal}.answer.{}", sha(&last))
+    );
+    f.reject("launch", &[]);
+    assert_eq!(f.ai("launch", &["검정"])["terminalId"], terminal);
+    assert_eq!(f.ai("launch", &["다른 답변"])["started"], false);
+    assert!(
+        f.posts
+            .iter()
+            .all(|e| e.get("nextRound").is_none() && e.get("round").is_none())
+    );
+    let round = f.dir.join("round-1");
+    for (path, answer) in [(&f.dir, ""), (&round, "검정")] {
+        let prompt = read(&path.join("request.txt"));
+        assert!(prompt.starts_with("제공된 UI 원본만 분석하세요."));
+        assert_eq!(
+            serde_json::from_str::<Value>(prompt.lines().last().unwrap()).unwrap(),
+            json!({"body":"$(명령) 색상","target":{"label":"전송"},"clarification":answer})
+        );
+    }
+    assert!(read(&f.base.join("hc.log")).contains(&format!("--name\t{terminal}-1\t")));
+    f.reject("rework", &["검토"]);
     let patch = proposal("src/app.css");
     let raw = format!("{patch}\n");
     write(&round.join("result.json"), &raw, 0o600);
@@ -418,13 +586,14 @@ fn credentials_scope_redirect_and_failures() {
 #[test]
 fn failed_worker_and_ambiguous_launch_are_not_retried() {
     let mut f = Fixture::new("project");
+    f.detail["annotation"]["workflowVersion"] = json!(2);
     f.ai("claim", &[]);
     fs::remove_file(f.base.join("hc")).unwrap();
     f.reject("launch", &[]);
     assert!(f.dir.join("request.txt").exists());
     f.reject("launch", &[]);
     assert_eq!(f.posts.len(), 1);
-    f.attach();
+    f.detail["annotation"]["terminalId"] = json!(format!("ai-{}", &sha(REF)[..24]));
     write(&f.dir.join("failed"), "데몬 작업 실패", 0o600);
     assert_eq!(f.ai("read", &[])["status"], "failed");
 }
@@ -433,7 +602,7 @@ fn failed_worker_and_ambiguous_launch_are_not_retried() {
 fn only_private_exact_version_failures_get_a_specific_message() {
     let diagnostic = "Codex 데몬 버전을 확인할 수 없거나 지원하지 않습니다. codex-tui 0.179.0 이상 1.0.0 미만의 정식 버전이 필요합니다.";
     let version = "Codex 데몬 버전을 확인하세요. 0.179.0 이상 1.0.0 미만의 정식 버전이 필요합니다.";
-    let generic = "데몬 작업에 실패했습니다. 연결과 격리 조건, 원본 및 제안 형식을 확인하세요.";
+    let generic = "워커 작업에 실패했습니다. 연결과 실행 권한, 실제 변경 사항을 확인하세요.";
     let altered = format!("{diagnostic} private");
     for (cmd, marker, mode, expected) in [
         ("read", diagnostic, 0o600, version),
@@ -553,4 +722,40 @@ fn fixture_exception_is_bound_to_the_installed_binary() {
             assert_eq!(read(&f.root.join("src/app.css")), UPDATED);
         }
     }
+}
+
+#[test]
+fn execution_snapshot_lost_launch_reply_and_invalid_worker() {
+    let mut f = Fixture::new("project");
+    let execution = json!({"mode":"fixed","backend":"herdr",
+        "orchestrator":{"agent":"codex","model":"gpt-5","effort":"medium"},
+        "workers":[{"agent":"gemini","model":"gemini-4-neon-high","effort":""}]});
+    f.detail["project"]["execution"] = execution.clone();
+    f.detail["annotation"]["workflowVersion"] = json!(2);
+    f.ai("claim", &[]);
+    f.reply = Reply::DropBeforeSave;
+    f.reject("launch", &[]);
+    f.reply = Reply::Normal;
+    f.ai("launch", &[]);
+    let req: Value = serde_json::from_str(&read(&f.dir.join("request.txt"))).unwrap();
+    assert_eq!(req["execution"], execution);
+    assert_eq!(read(&f.base.join("hc.log")).lines().count(), 1);
+    let valid = json!({"status":"edited","agent":"gemini","model":"gemini-4-neon-high",
+        "reason":"고정","summary":"대비 조정","checks":[],"files":["src/app.css"]});
+    for (key, value) in [
+        ("agent", json!("codex")),
+        ("model", json!("wrong")),
+        ("checks", json!([{"status":"passed"}])),
+        ("files", json!(["src/../Cargo.toml"])),
+        ("files", json!([])),
+        ("other", json!("unexpected")),
+    ] {
+        let mut bad = valid.clone();
+        bad[key] = value;
+        f.result(bad);
+        f.reject("read", &[]);
+    }
+    f.result(valid.clone());
+    assert_eq!(f.ai("read", &[]), valid);
+    assert_eq!(f.detail["annotation"]["worker"]["agent"], "gemini");
 }

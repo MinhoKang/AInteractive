@@ -13,7 +13,7 @@ use std::{
     path::Path,
 };
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Source {
     pub path: String,
     pub text: String,
@@ -40,14 +40,8 @@ fn collect_components(target: &Value, names: &mut HashSet<String>) -> Result<()>
     Ok(())
 }
 
-fn hints(prompt: &str) -> Result<HashSet<String>> {
+fn hints_from_target(first: &Value) -> Result<HashSet<String>> {
     let mut names = HashSet::new();
-    let line = prompt.trim_end().rsplit('\n').next().unwrap_or_default();
-    if !line.starts_with('{') {
-        return Ok(names);
-    }
-    let data: Value = serde_json::from_str(line)?;
-    let first = &data["target"];
     collect_components(first, &mut names)?;
     if let Some(extra) = first.get("additionalTargets") {
         let extra = extra.as_array().context(MISSING)?;
@@ -65,20 +59,62 @@ fn hints(prompt: &str) -> Result<HashSet<String>> {
     Ok(names)
 }
 
+fn hints(prompt: &str) -> Result<HashSet<String>> {
+    let line = prompt.trim_end().rsplit('\n').next().unwrap_or_default();
+    if !line.starts_with('{') {
+        return Ok(HashSet::new());
+    }
+    let data: Value = serde_json::from_str(line)?;
+    hints_from_target(&data["target"])
+}
+
 fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+fn valid_dotted_stem(s: &str) -> bool {
+    !s.is_empty() && s.split('.').all(valid_name)
+}
+
+fn sensitive_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "secret",
+        "credential",
+        "token",
+        "auth",
+        "password",
+        "config",
+        "env",
+        "key",
+        "node_modules",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+}
+
+fn normalized_style_key(s: &str) -> String {
+    s.bytes()
+        .filter(|b| b.is_ascii_alphanumeric())
+        .map(|b| b.to_ascii_lowercase() as char)
+        .collect()
+}
+
 #[derive(Default)]
 struct Search {
+    v2: bool,
     names: HashSet<String>,
+    prior: HashSet<String>,
     entries: usize,
     directories: usize,
     non_file: bool,
     flat: Vec<String>,
     matches: Vec<String>,
+    matched_dirs: HashSet<(String, String)>,
+    style_candidates: Vec<(String, String, String)>,
+    prior_matches: Vec<String>,
 }
 
 impl Search {
@@ -98,26 +134,15 @@ impl Search {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            let lower = name.to_ascii_lowercase();
-            if [
-                "secret",
-                "credential",
-                "token",
-                "auth",
-                "password",
-                "config",
-                "env",
-                "key",
-                "node_modules",
-            ]
-            .iter()
-            .any(|s| lower.contains(s))
-            {
+            if sensitive_name(&name) {
                 continue;
             }
             let path = format!("{dir}/{name}");
             if kind.is_dir() && valid_name(&name) {
-                ensure!(!self.names.is_empty(), MISSING);
+                ensure!(
+                    !self.names.is_empty() || (self.v2 && !self.prior.is_empty()),
+                    MISSING
+                );
                 self.visit(root, &path, depth + 1)?;
                 continue;
             }
@@ -127,40 +152,52 @@ impl Search {
             let Some((stem, ext)) = name.rsplit_once('.') else {
                 continue;
             };
-            if !valid_name(stem) || !matches!(ext, "tsx" | "jsx" | "vue" | "svelte" | "css") {
+            let allowed_ext = if self.v2 {
+                valid_dotted_stem(stem)
+                    && matches!(ext, "tsx" | "jsx" | "ts" | "js" | "vue" | "svelte" | "css")
+            } else {
+                valid_name(stem) && matches!(ext, "tsx" | "jsx" | "vue" | "svelte" | "css")
+            };
+            if !allowed_ext {
                 continue;
             }
             if depth == 0 && self.flat.len() < 16 {
                 self.flat.push(path.clone());
             }
-            if ext == "css" || !self.names.contains(stem) {
+            if self.v2 && self.prior.contains(&path) {
+                self.prior_matches.push(path.clone());
+            }
+            if matches!(ext, "tsx" | "jsx" | "vue" | "svelte") && self.names.contains(stem) {
+                ensure!(
+                    !self
+                        .matches
+                        .iter()
+                        .any(|p| Path::new(p).file_stem() == Some(stem.as_ref())),
+                    "같은 이름의 UI 원본이 여러 곳에 있습니다."
+                );
+                if self.v2 {
+                    self.matched_dirs
+                        .insert((dir.to_owned(), normalized_style_key(stem)));
+                }
+                self.matches.push(path);
                 continue;
             }
-            ensure!(
-                !self
-                    .matches
-                    .iter()
-                    .any(|p| Path::new(p).file_stem() == Some(stem.as_ref())),
-                "같은 이름의 UI 원본이 여러 곳에 있습니다."
-            );
-            self.matches.push(path);
+            if self.v2 && ext == "css" {
+                let base_stem = stem.strip_suffix(".module").unwrap_or(stem);
+                if valid_name(base_stem) {
+                    self.style_candidates.push((
+                        dir.to_owned(),
+                        normalized_style_key(base_stem),
+                        path,
+                    ));
+                }
+            }
         }
         Ok(())
     }
 }
 
-pub fn snapshot(root: &Path, prompt: &str) -> Result<Vec<Source>> {
-    let mut search = Search {
-        names: hints(prompt)?,
-        ..Search::default()
-    };
-    search.visit(root, "src", 0)?;
-    let paths = if !search.non_file && search.entries <= 16 {
-        search.flat
-    } else {
-        ensure!(!search.matches.is_empty(), MISSING);
-        search.matches
-    };
+fn read_sources(root: &Path, paths: Vec<String>) -> Result<Vec<Source>> {
     ensure!(
         (1..=16).contains(&paths.len()),
         "제공 가능한 UI 원본을 확인하세요."
@@ -199,6 +236,65 @@ pub fn snapshot(root: &Path, prompt: &str) -> Result<Vec<Source>> {
         files.push(Source { path, text, sha256 });
     }
     Ok(files)
+}
+
+pub fn snapshot(root: &Path, prompt: &str) -> Result<Vec<Source>> {
+    let mut search = Search {
+        names: hints(prompt)?,
+        ..Search::default()
+    };
+    search.visit(root, "src", 0)?;
+    let paths = if !search.non_file && search.entries <= 16 {
+        search.flat
+    } else {
+        ensure!(!search.matches.is_empty(), MISSING);
+        search.matches
+    };
+    read_sources(root, paths)
+}
+
+pub fn snapshot_v2(
+    root: &Path,
+    target: &Value,
+    prior_files: &HashSet<String>,
+) -> Result<Vec<Source>> {
+    let mut search = Search {
+        v2: true,
+        names: hints_from_target(target)?,
+        prior: prior_files.clone(),
+        ..Search::default()
+    };
+    search.visit(root, "src", 0)?;
+    let mut seen = HashSet::new();
+    let mut paths = Vec::new();
+    let mut push_unique = |p: String| {
+        if seen.insert(p.clone()) {
+            paths.push(p);
+        }
+    };
+    if !search.non_file && search.entries <= 16 {
+        for p in search.flat {
+            push_unique(p);
+        }
+        for p in search.prior_matches {
+            push_unique(p);
+        }
+    } else {
+        for p in search.matches {
+            push_unique(p);
+        }
+        for (dir, style_key, p) in search.style_candidates {
+            if search.matched_dirs.contains(&(dir, style_key)) {
+                push_unique(p);
+            }
+        }
+        for p in search.prior_matches {
+            push_unique(p);
+        }
+        ensure!(!paths.is_empty(), MISSING);
+    }
+    paths.sort();
+    read_sources(root, paths)
 }
 
 #[cfg(test)]
@@ -352,6 +448,53 @@ mod tests {
         assert_eq!(
             snapshot(root.path(), HINT).unwrap()[0].path,
             "src/Panel.jsx"
+        );
+    }
+
+    #[test]
+    fn snapshot_v2_includes_bounded_sibling_styles_and_prior_rework_files() {
+        let root = fixture();
+        let dir = root.path().join("src/features/modal");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("ForwardPanel.tsx"),
+            "export const ForwardPanel = () => null;",
+        )
+        .unwrap();
+        fs::write(dir.join("forward-panel.css"), ".panel { color: red; }").unwrap();
+        fs::write(
+            dir.join("ForwardPanel.module.css"),
+            ".note { color: gray; }",
+        )
+        .unwrap();
+        fs::write(dir.join("Other.css"), ".other { color: black; }").unwrap();
+        fs::write(root.path().join("src/unrelated.css"), "body {}").unwrap();
+        let helper = dir.join("theme.css");
+        fs::write(&helper, ":root { --a: 1; }").unwrap();
+
+        let target = json!({"components": ["ForwardPanel"]});
+        let files = snapshot_v2(root.path(), &target, &HashSet::new()).unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "src/features/modal/ForwardPanel.module.css",
+                "src/features/modal/ForwardPanel.tsx",
+                "src/features/modal/forward-panel.css",
+            ]
+        );
+
+        let prior = HashSet::from(["src/features/modal/theme.css".to_owned()]);
+        let files_rework = snapshot_v2(root.path(), &target, &prior).unwrap();
+        let rework_paths: Vec<&str> = files_rework.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            rework_paths,
+            vec![
+                "src/features/modal/ForwardPanel.module.css",
+                "src/features/modal/ForwardPanel.tsx",
+                "src/features/modal/forward-panel.css",
+                "src/features/modal/theme.css",
+            ]
         );
     }
 }

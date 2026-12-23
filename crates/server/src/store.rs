@@ -11,6 +11,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
+mod scheduler;
+pub use scheduler::Job;
 
 const ACTIVE: &str = "('dispatched','uncertain','in_progress','needs_input','verifying')";
 const MISSING: Error = Error(404, "댓글을 찾을 수 없습니다.");
@@ -55,6 +57,7 @@ fn add(a: &mut Value, status: &str, message: &str, id: Option<&str>) -> Result<(
 }
 
 pub struct Work {
+    pub notice: Option<i64>,
     pub project: Value,
     pub annotation: Value,
     pub token: String,
@@ -67,7 +70,110 @@ pub enum Claim {
     Send(Work),
 }
 
-pub struct Store(Connection, Ports);
+fn version(a: &Value) -> Result<u8> {
+    match a.get("workflowVersion") {
+        None => Ok(1),
+        Some(v) if v == 1 => Ok(1),
+        Some(v) if v == 2 => Ok(2),
+        Some(v) if v == 3 => Ok(3),
+        _ => Err(Error(409, "지원하지 않는 작업 버전입니다.")),
+    }
+}
+
+fn allowed_worker(project: &Value, w: &Value) -> bool {
+    match project.get("execution") {
+        None => w["agent"] == "codex",
+        Some(settings) => settings["workers"].as_array().is_some_and(|workers| {
+            workers.iter().any(|v| {
+                v["agent"] == w["agent"]
+                    && (worker_model(v).is_empty() || worker_model(v) == worker_model(w))
+            })
+        }),
+    }
+}
+
+fn evidence(c: &Value) -> bool {
+    c["name"].as_str().is_some_and(|name| {
+        name.split_once(" | ")
+            .is_some_and(|(test, evidence)| !test.trim().is_empty() && !evidence.trim().is_empty())
+    })
+}
+
+fn direct_event(a: &mut Value, e: &Value, project: &Value, status: &str) -> Result<()> {
+    let conflict = Error(409, "워커 실행과 변경 결과, 독립 검증 순서를 확인하세요.");
+    let running = a["status"] == "in_progress";
+    let edited = a.get("worker").is_some();
+    let attached = a.get("terminalId").is_some();
+    if e.get("round") != a.get("round") {
+        return Err(Error(409, "현재 워커 회차의 보고만 허용합니다."));
+    }
+    if matches!(status, "verifying" | "review_required")
+        && a["worker"]["checks"]
+            .as_array()
+            .is_some_and(|checks| checks.iter().any(|c| c["status"] == "failed"))
+    {
+        return Err(Error(
+            409,
+            "워커 검사에 실패했습니다. 재작업 후 다시 검증하세요.",
+        ));
+    }
+    if e.get("checks").is_some() && !matches!(status, "failed" | "review_required")
+        || e.get("terminalId").is_some() && status != "in_progress"
+        || e.get("files").is_some() != e.get("worker").is_some()
+        || status == "verifying" && (!edited || !attached)
+        || status == "review_required" && (!edited || e.get("checks").is_none())
+    {
+        return Err(conflict);
+    }
+    if e["nextRound"] == true {
+        if !attached
+            || status != "in_progress"
+            || e.get("terminalId").is_some()
+            || e.get("worker").is_some()
+            || !(a["status"] == "needs_input" || edited && (running || a["status"] == "verifying"))
+        {
+            return Err(conflict);
+        }
+        let data = a.as_object_mut().ok_or(INTERNAL)?;
+        data.shift_remove("worker");
+        data.shift_remove("terminalId");
+        a["checks"] = json!([]);
+        a["round"] = json!(a["round"].as_u64().unwrap_or(0) + 1);
+    }
+    if let Some(w) = e.get("worker") {
+        if !running
+            || status != "in_progress"
+            || !attached
+            || edited
+            || e["files"].as_array().is_none_or(Vec::is_empty)
+        {
+            return Err(conflict);
+        }
+        if !allowed_worker(project, w) {
+            return Err(Error(409, "등록한 워커와 실행 결과가 일치하지 않습니다."));
+        }
+        let files = a["files"].as_array_mut().ok_or(INTERNAL)?;
+        for path in e["files"].as_array().ok_or(INVALID)? {
+            if !files.contains(path) {
+                files.push(path.clone());
+            }
+        }
+        if files.len() > 128 {
+            return Err(INVALID);
+        }
+        a["worker"] = w.clone();
+    }
+    if status == "review_required"
+        && e["checks"]
+            .as_array()
+            .is_none_or(|checks| checks.iter().any(|c| !evidence(c)))
+    {
+        return Err(Error(409, "검사명과 실제 전후 근거가 필요합니다."));
+    }
+    Ok(())
+}
+
+pub struct Store(Connection, Ports, std::path::PathBuf);
 impl Store {
     pub fn open(home: &Path, ports: Ports) -> Result<Self> {
         DirBuilder::new().recursive(true).mode(0o700).create(home)?;
@@ -93,7 +199,7 @@ impl Store {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.execute_batch("PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
-        let store = Self(db, ports);
+        let store = Self(db, ports, home.to_owned());
         store.transaction(|s| {
             match s
                 .0
@@ -117,6 +223,7 @@ impl Store {
                 1 => {}
                 _ => return Err(Error(500, "지원하지 않는 데이터베이스 버전입니다.")),
             }
+            s.init_scheduler()?;
             for a in s.rows("SELECT data FROM tasks WHERE status='dispatched'", [])? {
                 s.change(a, "uncertain", "재시작 후 전달 여부를 확인해야 합니다.")?;
             }
@@ -210,6 +317,12 @@ impl Store {
         a["target"] = target(&input["target"])?;
         self.save(a)
     }
+    #[cfg(test)]
+    pub fn enqueue_v2(&self, project_id: &str, input: &Value) -> Result<Value> {
+        let mut a = self.enqueue(project_id, input)?;
+        a["workflowVersion"] = json!(2);
+        self.save(a)
+    }
     pub fn enqueue(&self, project_id: &str, input: &Value) -> Result<Value> {
         let project = self.project(project_id)?;
         fields(input, "id body target")?;
@@ -234,7 +347,7 @@ impl Store {
             }
             return self.get(id);
         }
-        let mut a = json!({"id":id,"projectId":project_id,"body":body,"target":selection,"status":"queued","createdAt":now(),"events":[],"files":[],"checks":[]});
+        let mut a = json!({"id":id,"projectId":project_id,"workflowVersion":3,"body":body,"target":selection,"status":"queued","createdAt":now(),"events":[],"files":[],"checks":[]});
         add(
             &mut a,
             "queued",
@@ -257,15 +370,24 @@ impl Store {
         self.transaction(|s| {
             let sql = format!(
                 "SELECT snapshot,data,attempt FROM tasks q WHERE status='queued' AND NOT EXISTS
-                 (SELECT 1 FROM tasks t WHERE t.root=q.root AND t.status IN {ACTIVE})
-                 ORDER BY rowid LIMIT 1"
+                 (SELECT 1 FROM tasks t WHERE t.status IN {ACTIVE} AND
+                  (((t.root=q.root OR instr(t.root,q.root||'/')=1 OR instr(q.root,t.root||'/')=1)
+                   AND (json_extract(q.data,'$.workflowVersion') IS NOT 3 OR
+                    json_extract(t.data,'$.workflowVersion') IS NOT 3))
+                   OR (t.status='dispatched' AND json_extract(t.snapshot,'$.threadId')=json_extract(q.snapshot,'$.threadId'))))
+                 AND NOT EXISTS (SELECT 1 FROM deliveries WHERE task=q.id AND status='queued' AND retry_at>?)
+                 ORDER BY q.rowid LIMIT 1"
             );
             let row: Option<(Value, Value, i64)> =
-                s.0.query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                s.0.query_row(&sql, [now()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                     .optional()?;
             let Some((project, a, attempt)) = row else {
                 return Ok(Claim::Empty);
             };
+            if let Err(error) = version(&a) {
+                s.change(a, "failed", error.1)?;
+                return Ok(Claim::Skipped);
+            }
             if !s.same_thread(&a, &project)? {
                 s.change(
                     a,
@@ -291,6 +413,7 @@ impl Store {
                 "전달을 시도했습니다. 작업 시작 회신을 기다립니다.",
             )?;
             Ok(Claim::Send(Work {
+                notice: None,
                 project,
                 annotation,
                 token,
@@ -339,11 +462,31 @@ impl Store {
     }
     pub fn event(&self, id: &str, auth: &str, e: &Value) -> Result<Value> {
         let mut detail = self.authenticate(id, auth)?;
+        let direct = match version(&detail["annotation"])? {
+            3 => {
+                return Err(Error(
+                    409,
+                    "서버가 관리하는 작업에는 직접 보고할 수 없습니다.",
+                ));
+            }
+            v => v == 2,
+        };
         report(e, detail["project"]["root"].as_str().ok_or(INTERNAL)?)?;
-        if e.to_string().contains(&auth[7..]) {
+        let payload = e.to_string();
+        if payload.contains(&auth[7..]) {
             return Err(INVALID);
         }
         let mut a = detail["annotation"].take();
+        if !direct
+            && ["worker", "nextRound", "round"]
+                .iter()
+                .any(|key| e.get(*key).is_some())
+        {
+            return Err(Error(
+                409,
+                "구버전 작업은 읽기 전용 워커만 사용할 수 있습니다.",
+            ));
+        }
         if e.get("terminalId").is_some()
             && a.get("terminalId").is_some()
             && e["terminalId"] != a["terminalId"]
@@ -356,7 +499,10 @@ impl Store {
             .iter()
             .find(|v| v["id"] == e["eventId"])
         {
-            if old["status"] != e["status"] || old["message"] != e["message"] {
+            if old["status"] != e["status"]
+                || old["message"] != e["message"]
+                || old.get("reportHash").is_some_and(|v| v != &hash(&payload))
+            {
                 return Err(Error(409, "이미 사용한 이벤트 ID입니다."));
             }
             return Ok(a);
@@ -375,13 +521,22 @@ impl Store {
                 )
                 | ("needs_input", "in_progress" | "failed")
                 | ("verifying", "review_required" | "failed")
-        ) {
+        ) && !(direct
+            && a["status"] == "verifying"
+            && status == "in_progress"
+            && e["nextRound"] == true)
+        {
             return Err(Error(409, "현재 상태에서 처리할 수 없는 보고입니다."));
+        }
+        if direct {
+            direct_event(&mut a, e, &detail["project"], status)?;
+        } else if let Some(files) = e.get("files") {
+            a["files"] = files.clone();
         }
         if status == "verifying" {
             a["checks"] = json!([])
         }
-        for k in ["terminalId", "files", "checks"] {
+        for k in ["terminalId", "checks"] {
             if let Some(v) = e.get(k) {
                 a[k] = v.clone()
             }
@@ -399,6 +554,10 @@ impl Store {
             e["message"].as_str().ok_or(INVALID)?,
             e["eventId"].as_str(),
         )?;
+        a["events"]
+            .as_array_mut()
+            .and_then(|events| events.last_mut())
+            .ok_or(INTERNAL)?["reportHash"] = json!(hash(&payload));
         self.save(a)
     }
     fn revoke(&self, id: &str) -> Result<()> {
@@ -444,6 +603,7 @@ impl Store {
                 self.change(a, "review_required", "다시 확인을 요청했습니다.")
             }
             ("retry", "failed") => {
+                version(&a)?;
                 let snapshot =
                     self.0
                         .query_row("SELECT snapshot FROM tasks WHERE id=?", [id], |r| r.get(0))?;
@@ -454,9 +614,10 @@ impl Store {
                     ));
                 }
                 self.revoke(id)?;
-                a.as_object_mut()
-                    .ok_or(INTERNAL)?
-                    .shift_remove("terminalId");
+                self.0.execute("UPDATE deliveries SET state='obsolete' WHERE task=? AND state IN ('ready','unknown','busy')",[id])?;
+                for key in ["terminalId", "worker", "round"] {
+                    a.as_object_mut().ok_or(INTERNAL)?.shift_remove(key);
+                }
                 a["files"] = json!([]);
                 a["checks"] = json!([]);
                 self.change(a, "queued", "재시도 대기 중입니다.")

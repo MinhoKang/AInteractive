@@ -55,7 +55,7 @@ fn grouped_comment(count: usize) -> Value {
     input
 }
 fn enqueue(s: &Store, p: &str) -> String {
-    s.transaction(|db| db.enqueue(p, &comment())).unwrap()["id"]
+    s.transaction(|db| db.enqueue_v2(p, &comment())).unwrap()["id"]
         .as_str()
         .unwrap()
         .into()
@@ -69,6 +69,9 @@ fn claim(s: &Store) -> Work {
 fn send_event(s: &Store, id: &str, w: &Work, status: &str, extra: Value) -> Result<Value> {
     let mut event =
         json!({"eventId":Uuid::new_v4().to_string(),"message":"작업 보고","status":status});
+    if let Some(round) = s.get(id)?.get("round") {
+        event["round"] = round.clone();
+    }
     event
         .as_object_mut()
         .unwrap()
@@ -89,7 +92,11 @@ fn legacy_hash_and_snapshot_survive_reopen() {
         rusqlite::params![THREAD, p],
     )
     .unwrap();
-    let a = s.transaction(|db| db.enqueue(THREAD, &input)).unwrap();
+    let mut a = s.transaction(|db| db.enqueue(THREAD, &input)).unwrap();
+    assert_eq!(a["workflowVersion"], 3);
+    a.as_object_mut().unwrap().shift_remove("workflowVersion");
+    conn.execute("UPDATE tasks SET data=?", rusqlite::params![a])
+        .unwrap();
     let hash: String = conn
         .query_row("SELECT original FROM tasks", [], |row| row.get(0))
         .unwrap();
@@ -108,6 +115,30 @@ fn legacy_hash_and_snapshot_survive_reopen() {
     let work = claim(&s);
     assert_eq!(work.project, p);
     assert!(matches!(s.claim().unwrap(), Claim::Empty));
+    assert!(work.annotation.get("workflowVersion").is_none());
+    let id = a["id"].as_str().unwrap();
+    let event = |status, extra| send_event(&s, id, &work, status, extra);
+    event("in_progress", json!({"terminalId":"old"})).unwrap();
+    event("needs_input", json!({})).unwrap();
+    assert_eq!(
+        event("in_progress", json!({"nextRound":true}))
+            .unwrap_err()
+            .0,
+        409
+    );
+    let resumed = event("in_progress", json!({"eventId":"old.answer.1"})).unwrap();
+    assert_eq!(resumed["terminalId"], "old");
+    assert!(resumed.get("workflowVersion").is_none());
+    let direct = json!({"worker":{
+        "agent":"codex","model":"","summary":"수정","reason":"고정","checks":[]
+    },"files":["src/app.css"]});
+    assert_eq!(event("in_progress", direct).unwrap_err().0, 409);
+    event("in_progress", json!({"files":["src/app.css"]})).unwrap();
+    event("failed", json!({})).unwrap();
+    s.action(id, "retry").unwrap();
+    let retry = claim(&s);
+    assert_eq!(retry.attempt, 2);
+    assert!(retry.annotation.get("workflowVersion").is_none());
 }
 
 #[test]
@@ -411,7 +442,55 @@ fn event_order_deduplication_worker_binding_and_checks() {
             400
         );
     }
-    event("verifying", json!({"files":["src/Button.ts"]})).unwrap();
+    assert_eq!(
+        event("verifying", json!({"files":["src/Button.ts"]}))
+            .unwrap_err()
+            .0,
+        409
+    );
+    assert_eq!(event("verifying", json!({})).unwrap_err().0, 409);
+    let result = json!({"eventId":"result","terminalId":"t1","files":["src/Button.ts"],"worker":{
+        "agent":"codex","model":"gpt-5","summary":"수정 완료","reason":"고정",
+        "checks":[{"name":"스타일","status":"passed"}]}});
+    let mut other = result.clone();
+    other["worker"]["agent"] = json!("gemini");
+    assert_eq!(event("in_progress", other.clone()).unwrap_err().0, 400);
+    other["worker"]["model"] = json!("gemini-4-neon-high");
+    assert_eq!(event("in_progress", other).unwrap_err().0, 409);
+    for (field, value) in [
+        ("reason", json!("token=secret")),
+        ("extra", json!("bad")),
+        ("checks", json!([{"name":"검증","status":"ok"}])),
+    ] {
+        let mut bad = result.clone();
+        bad["worker"][field] = value;
+        assert_eq!(event("in_progress", bad).unwrap_err().0, 400);
+    }
+    let saved = event("in_progress", result.clone()).unwrap();
+    assert_eq!(saved["worker"], result["worker"]);
+    assert_eq!(saved["checks"], json!([]));
+    assert_eq!(event("in_progress", result.clone()).unwrap(), saved);
+    let mut changed = result.clone();
+    changed["worker"]["summary"] = json!("다른 보고");
+    assert_eq!(event("in_progress", changed).unwrap_err().0, 409);
+    event("verifying", json!({})).unwrap();
+    let next = event("in_progress", json!({"nextRound":true})).unwrap();
+    assert!(next.get("terminalId").is_none() && next.get("worker").is_none());
+    assert_eq!(next["round"], 1);
+    assert_eq!(event("verifying", json!({})).unwrap_err().0, 409);
+    event("in_progress", json!({"terminalId":"t1-1"})).unwrap();
+    let mut stale = result.clone();
+    stale["eventId"] = json!("stale");
+    stale["round"] = json!(0);
+    stale.as_object_mut().unwrap().shift_remove("terminalId");
+    assert_eq!(event("in_progress", stale).unwrap_err().0, 409);
+    let mut updated = result;
+    updated["eventId"] = json!("result2");
+    updated["terminalId"] = json!("t1-1");
+    updated["files"] = json!(["src/Other.ts"]);
+    let saved = event("in_progress", updated).unwrap();
+    assert_eq!(saved["files"], json!(["src/Button.ts", "src/Other.ts"]));
+    event("verifying", json!({})).unwrap();
     for status in ["failed", "skipped"] {
         assert_eq!(
             event(
@@ -424,9 +503,18 @@ fn event_order_deduplication_worker_binding_and_checks() {
         )
     }
     assert_eq!(event("review_required", json!({})).unwrap_err().0, 409);
+    assert_eq!(
+        event(
+            "review_required",
+            json!({"checks":[{"name":"동작","status":"passed"}]})
+        )
+        .unwrap_err()
+        .0,
+        409
+    );
     event(
         "review_required",
-        json!({"checks":[{"name":"동작","status":"passed"}]}),
+        json!({"checks":[{"name":"동작 | 전후 비교","status":"passed"}]}),
     )
     .unwrap();
     assert_eq!(s.action(&id, "resolve").unwrap()["status"], "resolved");
@@ -732,7 +820,26 @@ async fn api_checks_hosts_origins_limits_and_internal_token_before_mutation() {
         )
         .await
         .status(),
+        409
+    );
+    let delegate = format!("{url}/delegate");
+    assert_eq!(
+        request(&app, true, "POST", &delegate, &internal, "{}")
+            .await
+            .status(),
+        403
+    );
+    assert_eq!(
+        request(&app, false, "POST", &delegate, &internal, "{}")
+            .await
+            .status(),
         200
+    );
+    assert_eq!(
+        request(&app, false, "POST", &delegate, &internal, "{}")
+            .await
+            .status(),
+        409
     );
 }
 
@@ -813,4 +920,595 @@ async fn preview_requires_csrf_and_registered_project() {
             .status(),
         404
     );
+}
+
+#[test]
+fn execution_validation_snapshot_and_retry() {
+    let (_dir, c) = fixture();
+    let s = Store::open(&c.home, PORTS).unwrap();
+    let mut p = project(&c);
+    let codex = json!({"agent":"codex","model":"","effort":""});
+    let gemini = json!({"agent":"gemini","model":"gemini-4-neon-high","effort":""});
+    let default_gemini = json!({"agent":"gemini","model":"","effort":""});
+    let execution =
+        json!({"orchestrator":codex,"mode":"priority","workers":[gemini,codex],"backend":"herdr"});
+    p["execution"] = execution.clone();
+    for (pointer, value) in [
+        ("/execution", Value::Null),
+        ("/execution/workers", json!([])),
+        ("/execution/workers", json!([default_gemini, gemini])),
+        ("/execution/workers", json!([gemini, default_gemini])),
+        ("/execution/mode", json!("fixed")),
+        ("/execution/mode", json!("random")),
+        ("/execution/orchestrator/agent", json!("gemini")),
+        ("/execution/backend", json!("bash")),
+        ("/execution/workers/0/model", json!("--help")),
+        ("/execution/workers/0/model", json!("gpt-5.4")),
+        ("/execution/workers/1/model", json!("gemini-4-neon-high")),
+        ("/execution/workers/0/effort", json!("high")),
+        ("/execution/workers/1/effort", json!("other")),
+    ] {
+        let mut bad = p.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        assert_eq!(s.configure(&bad, None).unwrap_err().0, 400);
+    }
+    let mut defaults = execution.clone();
+    defaults["workers"][0] = default_gemini;
+    assert!(validation::execution(&defaults).is_ok());
+    assert_eq!(
+        validation::worker_model(&defaults["workers"][0]),
+        "gemini-4-neon-high"
+    );
+    let project = s.configure(&p, None).unwrap();
+    let pid = project["id"].as_str().unwrap();
+    let id = enqueue(&s, pid);
+    let mut changed = execution.clone();
+    changed["mode"] = json!("fixed");
+    changed["workers"] = json!([codex]);
+    s.configure(&json!({"execution":changed}), Some(pid))
+        .unwrap();
+    let w = claim(&s);
+    assert_eq!(w.project["execution"], execution);
+    let event = |status, extra| send_event(&s, &id, &w, status, extra);
+    event("in_progress", json!({"terminalId":"worker"})).unwrap();
+    event("needs_input", json!({})).unwrap();
+    event("in_progress", json!({"nextRound":true})).unwrap();
+    event("in_progress", json!({"terminalId":"worker-1"})).unwrap();
+    event("in_progress",json!({"worker":{"agent":"gemini","model":"gemini-4-neon-high","reason":"우선순위","summary":"수정","checks":[{"name":"검사","status":"failed"}]},"files":["src/a.css"]})).unwrap();
+    assert_eq!(event("verifying", json!({})).unwrap_err().0, 409);
+    assert_eq!(
+        event(
+            "review_required",
+            json!({"checks":[{"name":"화면 | 통과","status":"passed"}]})
+        )
+        .unwrap_err()
+        .0,
+        409
+    );
+    event("failed", json!({})).unwrap();
+    let a = s.action(&id, "retry").unwrap();
+    for k in ["terminalId", "worker", "round"] {
+        assert!(a.get(k).is_none());
+    }
+    assert_eq!(a["files"], json!([]));
+    assert_eq!(claim(&s).project["execution"], execution);
+    assert_eq!(event("in_progress", json!({})).unwrap_err().0, 401);
+}
+
+#[tokio::test]
+async fn agents_are_on_demand_protected_bounded_and_short_lived() {
+    let (_dir, c) = fixture();
+    let bin = c.cli.with_file_name("ai-catalog");
+    fs::create_dir(bin.parent().unwrap()).unwrap();
+    let expected = json!({"agents":[{"agent":"codex","available":true,"remaining":35,"resetAt":null,
+        "models":[{"id":"gpt-5","name":"GPT","efforts":["high"]}]}]});
+    fs::write(&bin, format!("#!/bin/sh\necho '{expected}'\n")).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = App::new(c).unwrap();
+    let host = ("host", "localhost:59200");
+    let res = request(
+        &app,
+        true,
+        "GET",
+        "/api/agents",
+        &[host, ("origin", "http://bad")],
+        "",
+    )
+    .await;
+    assert_eq!(res.status(), 403);
+    assert!(app.catalog.lock().await.is_none());
+    let res = request(&app, true, "GET", "/api/agents", &[host], "").await;
+    let data: Value =
+        serde_json::from_slice(&to_bytes(res.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(data, expected);
+    fs::write(
+        &bin,
+        "#!/bin/sh\necho '{\"agents\":[],\"secret\":\"private\"}'\n",
+    )
+    .unwrap();
+    assert_eq!(app.agents().await, expected);
+    app.catalog.lock().await.as_mut().unwrap().0 -= Duration::from_secs(11);
+    assert_eq!(app.agents().await, json!({"agents":[]}));
+    let mut invalid = expected;
+    invalid["agents"][0]["remaining"] = json!(101);
+    assert!(validation::catalog(&invalid).is_err());
+}
+
+mod scheduler {
+    use super::*;
+    use crate::store::Job;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    fn ready() -> Value {
+        json!({"ready":true,"reason":"실행 가능"})
+    }
+    fn paused() -> Value {
+        json!({"ready":false,"reason":"메모리 부족"})
+    }
+    fn next(s: &Store) -> Job {
+        s.reserve(&ready()).unwrap().expect("실행 대기 작업")
+    }
+    fn auth(w: &Work) -> String {
+        format!("Bearer {}", w.token)
+    }
+    fn delegate(s: &Store, w: &Work, input: Value) -> Result<Value> {
+        s.transaction(|db| db.delegate(w.annotation["id"].as_str().unwrap(), &auth(w), &input))
+    }
+    fn submit(s: &Store, p: &str) -> Work {
+        let a = s.enqueue(p, &comment()).unwrap();
+        let w = claim(s);
+        assert_eq!(w.annotation["id"], a["id"]);
+        assert_eq!(a["workflowVersion"], 3);
+        delegate(s, &w, json!({})).unwrap();
+        w
+    }
+    fn files(c: &Config, paths: &[&str]) {
+        for name in paths {
+            let path = c.root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "before").unwrap();
+        }
+    }
+    fn batch(paths: &[&str]) -> Value {
+        let tasks: Vec<_> = paths
+            .iter()
+            .map(|f| json!({"instruction":"수정","files":[f]}))
+            .collect();
+        json!({"tasks":tasks})
+    }
+    fn edited(path: &str, status: &str) -> Value {
+        json!({"status":"edited","agent":"codex","model":"gpt-5","reason":"고정","summary":"수정",
+            "files":[path],"checks":[{"name":"검사 | 검증","status":status}]})
+    }
+    fn reviewed() -> Value {
+        json!({"summary":"수정 확인","checks":[{"name":"조건 | 전후 비교","status":"passed"}]})
+    }
+    fn private_json(path: &Path, value: &Value) {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+            .write_all(value.to_string().as_bytes())
+            .unwrap();
+    }
+    fn limits(s: &Store, p: &str, leads: u8, workers: u8) {
+        let mut v = validation::settings(&json!({})).unwrap();
+        v["maxLeads"] = json!(leads);
+        v["maxWorkersPerLead"] = json!(workers);
+        v["lead"] = json!({"agent":"gemini","model":"","effort":""});
+        s.configure(&json!({"execution":v}), Some(p)).unwrap();
+    }
+
+    #[test]
+    fn busy_initial_delivery_backs_off_and_invalidates_old_credentials() {
+        let (_dir, c) = fixture();
+        let s = Store::open(&c.home, PORTS).unwrap();
+        let p = register(&s, &c);
+        let a = s.enqueue(&p, &comment()).unwrap();
+        let id = a["id"].as_str().unwrap();
+        let conn = rusqlite::Connection::open(c.home.join("tasks.sqlite")).unwrap();
+        for attempt in 1..=3 {
+            let w = claim(&s);
+            assert_eq!(w.attempt, attempt);
+            s.busy(id, attempt).unwrap();
+            assert_eq!(s.authenticate(id, &auth(&w)).unwrap_err().0, 401);
+            assert!(matches!(s.claim().unwrap(), Claim::Empty));
+            conn.execute("UPDATE deliveries SET retry_at=0", [])
+                .unwrap();
+        }
+        assert_eq!(s.get(id).unwrap()["status"], "failed");
+        assert!(matches!(s.claim().unwrap(), Claim::Empty));
+    }
+
+    #[test]
+    fn v2_excludes_v3_and_rejects_supervisor_commands_after_reopen() {
+        let (_dir, c) = fixture();
+        let s = Store::open(&c.home, PORTS).unwrap();
+        let p = register(&s, &c);
+        let old = enqueue(&s, &p);
+        let a = s.enqueue(&p, &comment()).unwrap();
+        let w = claim(&s);
+        assert_eq!(w.annotation["workflowVersion"], 2);
+        drop(s);
+        let s = Store::open(&c.home, PORTS).unwrap();
+        assert!(matches!(s.claim().unwrap(), Claim::Empty));
+        assert_eq!(delegate(&s, &w, json!({})).unwrap_err().0, 409);
+        send_event(&s, &old, &w, "failed", json!({})).unwrap();
+        let current = claim(&s);
+        assert_eq!(current.annotation["id"], a["id"]);
+        s.uncertain(a["id"].as_str().unwrap(), 1, "확인 대기")
+            .unwrap();
+        delegate(&s, &current, json!({})).unwrap();
+        enqueue(&s, &p);
+        assert!(matches!(s.claim().unwrap(), Claim::Empty));
+    }
+
+    #[test]
+    fn fifo_skips_blocked_projects_live_limits_and_models_stay_scoped() {
+        let (_dir, c) = fixture();
+        let s = Store::open(&c.home, PORTS).unwrap();
+        let p = register(&s, &c);
+        let q = register(&s, &c);
+        for n in [json!(0), json!(9), json!(1.5), json!("1"), Value::Null] {
+            assert!(s.limits(&json!({"maxLeads":n,"maxWorkers":2})).is_err());
+            let mut v = validation::settings(&json!({})).unwrap();
+            v["maxWorkersPerLead"] = n;
+            assert!(validation::execution(&v).is_err());
+        }
+        let first = submit(&s, &p);
+        let second = submit(&s, &p);
+        let third = submit(&s, &q);
+        assert_eq!(delegate(&s, &first, json!({})).unwrap_err().0, 409);
+        assert_eq!(
+            s.delegate(
+                second.annotation["id"].as_str().unwrap(),
+                &auth(&third),
+                &json!({})
+            )
+            .unwrap_err()
+            .0,
+            401
+        );
+        assert!(s.reserve(&paused()).unwrap().is_none());
+        let status = s.scheduler(&paused()).unwrap();
+        assert_eq!(status["queue"][0]["reason"], "메모리 부족");
+        assert_eq!(status["maxLeads"], 2);
+        assert_eq!(status["maxWorkers"], 3);
+        let a = next(&s);
+        assert_eq!(a.task, first.annotation["id"]);
+        assert_eq!(
+            a.request["execution"]["lead"],
+            json!({"agent":"codex","model":"","effort":""})
+        );
+        let b = next(&s);
+        assert_eq!(b.task, third.annotation["id"]);
+        assert!(s.reserve(&ready()).unwrap().is_none());
+        limits(&s, &p, 2, 2);
+        s.limits(&json!({"maxLeads":3,"maxWorkers":3})).unwrap();
+        let c = next(&s);
+        assert_eq!(c.task, second.annotation["id"]);
+        assert_eq!(c.request["execution"]["lead"]["agent"], "codex");
+        assert_eq!(c.request["maxWorkers"], 2);
+        s.complete(&a, Err(INTERNAL)).unwrap();
+        submit(&s, &p);
+        assert_eq!(
+            next(&s).request["execution"]["lead"]["model"],
+            "gemini-4-neon-high"
+        );
+    }
+
+    #[test]
+    fn whole_batch_held_through_review_and_reacquisition_checks_prior_hashes() {
+        let (_dir, c) = fixture();
+        files(&c, &["src/a.ts", "src/b.ts", "src/c.ts"]);
+        let s = Store::open(&c.home, PORTS).unwrap();
+        let p = register(&s, &c);
+        limits(&s, &p, 2, 1);
+        submit(&s, &p);
+        submit(&s, &p);
+        let a = next(&s);
+        let b = next(&s);
+        s.complete(&a, Ok(batch(&["src/a.ts", "src/b.ts"])))
+            .unwrap();
+        s.complete(&b, Ok(batch(&["src/b.ts", "src/c.ts"])))
+            .unwrap();
+        let x = next(&s);
+        assert_eq!(x.task, a.task);
+        assert!(s.reserve(&ready()).unwrap().is_none());
+        s.complete(&x, Ok(edited("src/a.ts", "passed"))).unwrap();
+        let y = next(&s);
+        assert_eq!(y.request["priorJobs"], json!([x.id]));
+        s.complete(&y, Ok(edited("src/b.ts", "passed"))).unwrap();
+        assert!(s.reserve(&paused()).unwrap().is_none());
+        let review = next(&s);
+        assert_eq!(review.request["phase"], "review");
+        assert_eq!(review.request["priorJobs"], json!([x.id, y.id]));
+        s.complete(&review, Ok(batch(&["src/c.ts"]))).unwrap();
+        assert!(s.reserve(&paused()).unwrap().is_none());
+        let z = next(&s);
+        assert_eq!(z.task, b.task);
+        fs::write(c.root.join("src/b.ts"), "other").unwrap();
+        s.complete(&z, Ok(json!({"question":"계속할까요?"})))
+            .unwrap();
+        assert!(s.reserve(&ready()).unwrap().is_none());
+        assert_eq!(s.get(&a.task).unwrap()["status"], "failed");
+        assert_eq!(s.scheduler(&ready()).unwrap()["activeLeads"], 0);
+    }
+
+    #[test]
+    fn siblings_drain_before_question_and_answer_resumes_correct_phase() {
+        let (_dir, c) = fixture();
+        files(&c, &["src/a.ts", "src/b.ts", "src/c.ts"]);
+        let s = Store::open(&c.home, PORTS).unwrap();
+        let p = register(&s, &c);
+        limits(&s, &p, 1, 3);
+        s.limits(&json!({"maxLeads":1,"maxWorkers":2})).unwrap();
+        let w = submit(&s, &p);
+        dispatch::prepare(&c, &w).unwrap();
+        let lead = next(&s);
+        s.complete(&lead, Ok(batch(&["src/a.ts", "src/b.ts", "src/c.ts"])))
+            .unwrap();
+        let a = next(&s);
+        let b = next(&s);
+        assert!(s.reserve(&ready()).unwrap().is_none());
+        let dir = dispatch::jobs::prepare_job(&c, &a).unwrap();
+        assert!(dispatch::jobs::prepare_job(&c, &a).is_err());
+        assert!(
+            !fs::read_to_string(dir.join("request.txt"))
+                .unwrap()
+                .contains('\n')
+        );
+        private_json(
+            &dir.join("agent.json"),
+            &json!({"agent":"codex","model":"gpt-5","effort":""}),
+        );
+        let status = s.scheduler(&paused()).unwrap();
+        assert_eq!(status["activeWorkers"], 2);
+        assert_eq!(status["active"][0]["role"], "lead");
+        assert_eq!(status["active"][1]["model"], "gpt-5");
+        assert_eq!(status["active"][2]["agent"], "");
+        s.complete(&a, Ok(json!({"question":"기준은?"}))).unwrap();
+        assert_eq!(s.get(&a.task).unwrap()["status"], "in_progress");
+        assert!(s.reserve(&ready()).unwrap().is_none());
+        s.complete(&b, Ok(edited("src/b.ts", "passed"))).unwrap();
+        assert_eq!(s.get(&a.task).unwrap()["status"], "needs_input");
+        let notice = s.claim_notice().unwrap().unwrap();
+        let message = &dispatch::notice(&c, &notice).unwrap()[4];
+        assert!(
+            message.contains("\"answer\"")
+                && !message.contains("claim")
+                && !message.contains("delegate")
+        );
+        s.sent_notice(notice.notice.unwrap(), Ok(dispatch::Delivery::Busy))
+            .unwrap();
+        assert!(s.claim_notice().unwrap().is_none());
+        delegate(&s, &w, json!({"answer":"세 개"})).unwrap();
+        let plan = next(&s);
+        assert_eq!(plan.request["phase"], "plan");
+        assert_eq!(plan.request["priorJobs"], json!([b.id]));
+        assert!(
+            plan.request["clarification"]
+                .as_str()
+                .unwrap()
+                .contains("기준은?")
+        );
+        s.complete(&plan, Ok(batch(&["src/a.ts"]))).unwrap();
+        let edit = next(&s);
+        s.complete(&edit, Ok(edited("src/a.ts", "passed"))).unwrap();
+        let review = next(&s);
+        s.complete(&review, Ok(json!({"question":"완료할까요?"})))
+            .unwrap();
+        delegate(&s, &w, json!({"answer":"네"})).unwrap();
+        let resumed = next(&s);
+        assert_eq!(resumed.request["phase"], "review");
+        s.complete(&resumed, Ok(reviewed())).unwrap();
+        let notice = s.claim_notice().unwrap().unwrap();
+        assert_eq!(notice.annotation["status"], "review_required");
+        assert_eq!(notice.annotation["terminalId"], edit.name());
+        assert!(!dispatch::notice(&c, &notice).unwrap()[4].contains("answer"));
+    }
+
+    #[test]
+    fn restart_fences_unknown_launch_and_reconciles_late_result_before_failure() {
+        let (_dir, c) = fixture();
+        let s = Store::open(&c.home, PORTS).unwrap();
+        let p = register(&s, &c);
+        let w = submit(&s, &p);
+        dispatch::prepare(&c, &w).unwrap();
+        let job = next(&s);
+        let dir = dispatch::jobs::prepare_job(&c, &job).unwrap();
+        assert!(job.name().len() <= 32);
+        drop(s);
+        let app = App::new(c).unwrap();
+        {
+            let s = app.store().unwrap();
+            assert!(s.reserve(&ready()).unwrap().is_none());
+            assert_eq!(s.running().unwrap()[0].id, job.id);
+            assert_eq!(s.scheduler(&ready()).unwrap()["activeLeads"], 1);
+            assert!(dispatch::read_result(&app.config, &job).unwrap().is_none());
+        }
+        let record = json!({"name":job.name(),"cwd":job.root,"state":"finished","status":null,"exit_code":0});
+        assert!(dispatch::jobs::exited(&job, &record));
+        for (key, val) in [
+            ("exit_code", Value::Null),
+            ("state", json!("running")),
+            ("cwd", json!("/other")),
+            ("name", json!("other")),
+        ] {
+            let mut bad = record.clone();
+            bad[key] = val;
+            assert!(!dispatch::jobs::exited(&job, &bad));
+        }
+        assert!(!dispatch::jobs::exited(&job, &Value::Null));
+        let mut nonzero = record;
+        nonzero["exit_code"] = json!(1);
+        assert!(dispatch::jobs::exited(&job, &nonzero));
+        private_json(&dir.join("result.json"), &json!({"question":"계속할까요?"}));
+        app.finish_exited(&job).unwrap();
+        app.finish_exited(&job).unwrap();
+        let missing = {
+            let s = app.store().unwrap();
+            assert_eq!(s.get(&job.task).unwrap()["status"], "needs_input");
+            delegate(&s, &w, json!({"answer":"계속"})).unwrap();
+            next(&s)
+        };
+        dispatch::jobs::prepare_job(&app.config, &missing).unwrap();
+        app.finish_exited(&missing).unwrap();
+        {
+            let s = app.store().unwrap();
+            assert_eq!(s.scheduler(&ready()).unwrap()["activeLeads"], 0);
+            assert_eq!(
+                s.claim_notice().unwrap().unwrap().annotation["status"],
+                "failed"
+            );
+        }
+        let home = app.config.home.clone();
+        drop(app);
+        let s = Store::open(&home, PORTS).unwrap();
+        assert!(s.claim_notice().unwrap().is_none());
+        assert!(
+            s.scheduler(&ready()).unwrap()["queue"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("불명확")
+        );
+    }
+
+    #[test]
+    fn failed_worker_check_requires_same_file_rework_even_if_sibling_passes() {
+        for fix in [false, true] {
+            let (_dir, c) = fixture();
+            files(&c, &["src/a.ts", "src/b.ts"]);
+            let s = Store::open(&c.home, PORTS).unwrap();
+            let p = register(&s, &c);
+            submit(&s, &p);
+            let lead = next(&s);
+            s.complete(&lead, Ok(batch(&["src/a.ts", "src/b.ts"])))
+                .unwrap();
+            s.complete(&next(&s), Ok(edited("src/a.ts", "failed")))
+                .unwrap();
+            s.complete(&next(&s), Ok(edited("src/b.ts", "passed")))
+                .unwrap();
+            let mut review = next(&s);
+            if fix {
+                s.complete(&review, Ok(batch(&["src/a.ts"]))).unwrap();
+                let edit = next(&s);
+                assert_eq!(edit.request["priorJobs"].as_array().unwrap().len(), 2);
+                s.complete(&edit, Ok(edited("src/a.ts", "passed"))).unwrap();
+                review = next(&s);
+            }
+            s.complete(&review, Ok(reviewed())).unwrap();
+            assert_eq!(
+                s.get(&lead.task).unwrap()["status"],
+                if fix { "review_required" } else { "failed" }
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_early_review_unsafe_plans_and_out_of_scope_results() {
+        let (_dir, c) = fixture();
+        files(&c, &["src/a.ts", "src/b.ts"]);
+        let s = Store::open(&c.home, PORTS).unwrap();
+        let p = register(&s, &c);
+        for result in [
+            reviewed(),
+            batch(&[]),
+            batch(&["src/a.ts", "src/A.ts"]),
+            batch(&["../src/a.ts"]),
+            json!({"question":"질문","tasks":[]}),
+        ] {
+            submit(&s, &p);
+            let job = next(&s);
+            s.complete(&job, Ok(result)).unwrap();
+            assert_eq!(s.get(&job.task).unwrap()["status"], "failed");
+        }
+        submit(&s, &p);
+        let job = next(&s);
+        s.complete(&job, Ok(batch(&["src/a.ts"]))).unwrap();
+        s.complete(&next(&s), Ok(edited("src/b.ts", "passed")))
+            .unwrap();
+        assert_eq!(s.get(&job.task).unwrap()["status"], "failed");
+    }
+
+    #[test]
+    fn nested_repositories_contend_for_same_absolute_file_and_shared_scope() {
+        let (_dir, c) = fixture();
+        files(
+            &c,
+            &["src/nested/src/a.ts", "src/shared/style.ts", "src/other.ts"],
+        );
+        let nested = c.root.join("src/nested");
+        fs::write(nested.join("Cargo.toml"), "").unwrap();
+        let s = Store::open(&c.home, PORTS).unwrap();
+        let p = register(&s, &c);
+        let mut other = project(&c);
+        other["root"] = json!(nested);
+        let q = s.configure(&other, None).unwrap();
+        for path in ["src/nested/src/a.ts", "src/shared/style.ts", "src/other.ts"] {
+            submit(&s, &p);
+            submit(&s, q["id"].as_str().unwrap());
+            let a = next(&s);
+            let b = next(&s);
+            s.complete(&a, Ok(batch(&[path]))).unwrap();
+            s.complete(&b, Ok(batch(&["src/a.ts"]))).unwrap();
+            let x = next(&s);
+            let y = s.reserve(&ready()).unwrap();
+            assert_eq!(y.is_some(), path == "src/other.ts");
+            s.complete(&x, Err(INTERNAL)).unwrap();
+            s.complete(&y.unwrap_or_else(|| next(&s)), Err(INTERNAL))
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduler_patch_requires_csrf_limits_persist_and_fresh_sample_follows_launch() {
+        let (_dir, c) = fixture();
+        let app = App::new(c).unwrap();
+        let headers = [
+            ("host", "localhost:59200"),
+            ("origin", "http://localhost:59200"),
+            ("x-csrf-token", app.csrf.as_str()),
+            ("content-type", "application/json"),
+        ];
+        let path = "/api/scheduler";
+        let body = r#"{"maxLeads":4,"maxWorkers":6}"#;
+        assert_eq!(
+            request(&app, true, "PATCH", path, &headers[..2], body)
+                .await
+                .status(),
+            403
+        );
+        assert_eq!(
+            request(&app, true, "PATCH", path, &headers, "{}")
+                .await
+                .status(),
+            400
+        );
+        let res = request(&app, true, "PATCH", path, &headers, body).await;
+        assert_eq!(res.status(), 200);
+        let data: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(data["active"], json!([]));
+        assert_eq!(data["maxLeads"], 4);
+        let generation = app.launches.load(Ordering::Acquire);
+        app.launches.fetch_add(1, Ordering::AcqRel);
+        app.sampled.store(generation, Ordering::Release);
+        let res = request(&app, true, "GET", path, &headers[..1], "").await;
+        let stale: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(stale["resource"]["ready"], false);
+        assert_eq!(stale["resource"]["reason"], "새 자원 측정값 대기");
+        let home = app.config.home.clone();
+        drop(app);
+        assert_eq!(
+            Store::open(&home, PORTS)
+                .unwrap()
+                .scheduler(&ready())
+                .unwrap()["maxWorkers"],
+            6
+        );
+    }
 }

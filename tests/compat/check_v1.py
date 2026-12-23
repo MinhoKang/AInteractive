@@ -85,6 +85,9 @@ printf '%s\\n' "$3" >> "$HOME/deliveries"
     for status in ("dispatched", "uncertain"):
         with server(home):
             assert request("/api/projects") == [project]
+            agents = request("/api/agents")
+            assert isinstance(agents.get("agents"), list)
+            assert all(not entry.get("available") for entry in agents["agents"])
             request(internal, expected=401)
             request(internal, expected=401, Authorization="Bearer " + "B" * 43)
             # TS에서 0으로 채운 32바이트를 base64url로 변환한 합성 인증값.
@@ -100,7 +103,10 @@ printf '%s\\n' "$3" >> "$HOME/deliveries"
                 time.sleep(0.02)
             resolved, pending = request(annotations)
             assert resolved == done
+            assert "workflowVersion" not in queued
             assert pending["id"] == queued["id"] and pending["status"] == status, pending
+            assert "workflowVersion" not in pending
+            assert pending.get("workflowVersion") == queued.get("workflowVersion")
             assert pending["events"][:1] == queued["events"]
             duplicate = {key: queued[key] for key in ("id", "body", "target")}
             assert request(annotations, duplicate, **csrf) == pending

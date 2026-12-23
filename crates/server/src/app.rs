@@ -18,7 +18,10 @@ use std::{
     net::SocketAddr,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::{Notify, OnceCell, watch};
@@ -91,6 +94,10 @@ pub struct App {
     csrf: String,
     approval: Mutex<Approval>,
     health: Mutex<Weak<OnceCell<(bool, bool)>>>,
+    catalog: tokio::sync::Mutex<Option<(Instant, Value)>>,
+    sampler: Arc<Mutex<crate::resource::Sampler>>,
+    launches: AtomicU64,
+    sampled: AtomicU64,
     updates: watch::Sender<()>,
     wake: Notify,
 }
@@ -102,6 +109,10 @@ impl App {
             csrf: hex::<32>()?,
             approval: Mutex::default(),
             health: Mutex::default(),
+            catalog: Default::default(),
+            sampler: Default::default(),
+            launches: AtomicU64::new(1),
+            sampled: AtomicU64::new(0),
             updates: watch::channel(()).0,
             wake: Notify::new(),
         }))
@@ -138,6 +149,14 @@ impl App {
         send: impl AsyncFn(&Config, &crate::store::Work) -> Result<dispatch::Delivery>,
     ) -> Result<()> {
         loop {
+            let notice = self.store()?.claim_notice()?;
+            if let Some(work) = notice {
+                let result = send(&self.config, &work).await;
+                self.store()?
+                    .sent_notice(work.notice.ok_or(INTERNAL)?, result)?;
+                self.updates.send_replace(());
+                continue;
+            }
             let claim = self.store()?.claim()?;
             match claim {
                 Claim::Empty => return Ok(()),
@@ -149,6 +168,15 @@ impl App {
                     let reason = match send(&self.config, &work).await {
                         Ok(dispatch::Delivery::Queued) => continue,
                         Ok(dispatch::Delivery::ResumeFailed) => RESUME_FAILED,
+                        Ok(dispatch::Delivery::Busy) if work.annotation["workflowVersion"] == 3 => {
+                            timer.abort();
+                            self.store()?.busy(id, work.attempt)?;
+                            self.updates.send_replace(());
+                            continue;
+                        }
+                        Ok(dispatch::Delivery::Busy) => {
+                            "기존 대화가 작업 중이라 전달하지 않았습니다. 대화가 끝난 뒤 미접수를 확인하고 재시도하세요."
+                        }
                         Err(_) => SEND_FAILED,
                     };
                     timer.abort();
@@ -158,12 +186,125 @@ impl App {
         }
     }
     pub async fn drain(self: &Arc<Self>) -> std::io::Result<()> {
+        tokio::select! {
+            _=self.deliveries()=>(),
+            _=self.sample_resources()=>(),
+            _=self.schedule()=>(),
+            _=self.recover()=>(),
+        }
+        Ok(())
+    }
+    async fn deliveries(self: &Arc<Self>) {
         loop {
             if self.drain_once(dispatch::send).await.is_err() {
                 eprintln!("전달 대기열 처리에 실패했습니다.")
             }
-            self.wake.notified().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), self.wake.notified()).await;
         }
+    }
+    fn resources(&self) -> Value {
+        let mut value = self
+            .sampler
+            .try_lock()
+            .map(|sampler| sampler.status())
+            .unwrap_or_else(|_| {
+                json!({"ready":false,"reason":"시스템 자원 측정 중","pressure":"unknown",
+                "cpuPercent":null,"availableMb":null,"swapMb":null,"swapDeltaMb":null})
+            });
+        if self.sampled.load(Ordering::Acquire) != self.launches.load(Ordering::Acquire) {
+            value["ready"] = json!(false);
+            value["reason"] = json!("새 자원 측정값 대기");
+        }
+        value
+    }
+    async fn sample_resources(&self) {
+        loop {
+            let sampler = self.sampler.clone();
+            // A sample already in flight at launch completion cannot admit another job.
+            let generation = self.launches.load(Ordering::Acquire);
+            if let Ok(true) = tokio::task::spawn_blocking(move || {
+                let Ok(mut sampler) = sampler.lock() else {
+                    return false;
+                };
+                sampler.sample();
+                true
+            })
+            .await
+            {
+                self.sampled.store(generation, Ordering::Release);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    async fn schedule(&self) {
+        loop {
+            if self.schedule_once().await.is_err() {
+                eprintln!("작업 대기열 처리에 실패했습니다.");
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    async fn recover(&self) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            let Ok(jobs) = self.store().and_then(|s| s.running()) else {
+                continue;
+            };
+            for job in jobs {
+                if dispatch::jobs::stopped(&job).await {
+                    // A worker may publish between the previous poll and its exit.
+                    if self.finish_exited(&job).is_ok() {
+                        self.updates.send_replace(());
+                        self.wake.notify_one();
+                    }
+                }
+            }
+        }
+    }
+    fn finish_exited(&self, job: &crate::store::Job) -> Result<()> {
+        let result = dispatch::read_result(&self.config, job)
+            .ok()
+            .flatten()
+            .unwrap_or(Err(INTERNAL));
+        self.store()?.complete(job, result)
+    }
+    async fn schedule_once(&self) -> Result<()> {
+        let running = self.store()?.running()?;
+        for job in running {
+            match dispatch::read_result(&self.config, &job) {
+                Ok(None) => continue,
+                Ok(Some(result)) => self.store()?.complete(&job, result)?,
+                Err(_) => {
+                    if !self.store()?.transaction(|s| s.ambiguous(&job.id))? {
+                        continue;
+                    }
+                }
+            }
+            self.updates.send_replace(());
+            self.wake.notify_one();
+        }
+        if self.store()?.transaction(Store::expire_jobs)? {
+            self.updates.send_replace(());
+        }
+        let resource = self.resources();
+        if resource["ready"] == true {
+            let job = self.store()?.reserve(&resource)?;
+            if let Some(job) = job {
+                self.updates.send_replace(());
+                let outcome = dispatch::launch_job(&self.config, &job).await;
+                self.launches.fetch_add(1, Ordering::AcqRel);
+                match outcome {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {
+                        self.store()?.transaction(|s| s.ambiguous(&job.id))?;
+                    }
+                    Err(e) => self.store()?.complete(&job, Err(e))?,
+                }
+                self.updates.send_replace(());
+                self.wake.notify_one();
+            }
+        }
+        Ok(())
     }
     async fn health(&self) -> Result<Response> {
         let probe = {
@@ -176,6 +317,19 @@ impl App {
         };
         let (codex, herdr) = probe.get_or_init(dispatch::health).await;
         Ok(Json(json!({"codex":codex,"herdr":herdr,"csrf":self.csrf})).into_response())
+    }
+    async fn agents(&self) -> Value {
+        let mut cache = self.catalog.lock().await;
+        if let Some((at, data)) = &*cache
+            && at.elapsed() < Duration::from_secs(10)
+        {
+            return data.clone();
+        }
+        let data = dispatch::catalog(&self.config.cli.with_file_name("ai-catalog"))
+            .await
+            .unwrap_or_else(|_| json!({"agents":[]}));
+        *cache = Some((Instant::now(), data.clone()));
+        data
     }
     fn events(&self) -> Response {
         let events = stream::unfold(
@@ -245,6 +399,8 @@ impl App {
                 ["api", "health"] => return self.health().await,
                 ["api", "events"] if parts.method == Method::GET => return Ok(self.events()),
                 ["api", "projects"] => self.store()?.projects()?,
+                ["api", "agents"] => self.agents().await,
+                ["api", "scheduler"] => self.store()?.scheduler(&self.resources())?,
                 ["api", "projects", id, "annotations"] => self.store()?.list(id)?,
                 ["api", "annotations", id] => self.store()?.get(id)?,
                 ["internal", "tasks", id] if !web => self.store()?.authenticate(id, auth)?,
@@ -279,6 +435,10 @@ impl App {
                 .check(&mut input, show_code)?;
         }
         let value = self.store()?.transaction(|db| match route {
+            ("PATCH", ["api", "scheduler"]) => {
+                db.limits(&input)?;
+                db.scheduler(&self.resources())
+            }
             ("POST", ["api", "projects"]) => db.configure(&input, None),
             ("PATCH", ["api", "projects", id]) => db.configure(&input, Some(id)),
             ("POST", ["api", "projects", id, "annotations"]) => db.enqueue(id, &input),
@@ -294,6 +454,9 @@ impl App {
                 ],
             ) => db.action(id, action),
             ("POST", ["internal", "tasks", id, "events"]) if !web => db.event(id, auth, &input),
+            ("POST", ["internal", "tasks", id, "delegate"]) if !web => {
+                db.delegate(id, auth, &input)
+            }
             _ => Err(NOT_FOUND),
         })?;
         self.updates.send_replace(());

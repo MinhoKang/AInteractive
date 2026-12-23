@@ -1,6 +1,7 @@
 mod app;
 mod dispatch;
 mod preview;
+mod resource;
 mod store;
 mod validation;
 
