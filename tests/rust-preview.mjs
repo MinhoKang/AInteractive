@@ -45,22 +45,31 @@ cleanup.defer(() => dev.close());
 await dev.listen();
 const origin = "http://localhost:" + dev.httpServer.address().port;
 const web = "http://localhost:4810";
+const bin = join(dir, "bin");
+mkdirSync(bin, { mode: 0o700 });
 const exe = join(dir, "browser");
 const flags = join(dir, "args");
 // Hand only the launch arguments to the test browser, never use a personal profile.
 writeFileSync(
   exe,
-  '#!/bin/sh\nprintf "%s\\n" "$@" > "$AINTERACTIVE_HOME/args"\nexec sleep 180\n',
+  '#!/bin/sh\n/usr/bin/printf "%s\\n" "$@" > "$AINTERACTIVE_HOME/args"\nexec /bin/sleep 180\n',
   { mode: 0o700 },
 );
+const isolatedEnv = {
+  HOME: dir,
+  TMPDIR: dir,
+  AINTERACTIVE_HOME: dir,
+  AINTERACTIVE_CLI: join(bin, "ai"),
+  AINTERACTIVE_PORT: "4811",
+  AINTERACTIVE_WEB_PORT: "4810",
+  AINTERACTIVE_CHROME: exe,
+  AINTERACTIVE_TEST_RESOURCES: "ready",
+  PATH: bin,
+  RAYON_NUM_THREADS: "1",
+  TOKIO_WORKER_THREADS: "1",
+};
 const server = spawn("target/debug/ai-server", [], {
-  env: {
-    ...process.env,
-    AINTERACTIVE_HOME: dir,
-    AINTERACTIVE_PORT: "4811",
-    AINTERACTIVE_WEB_PORT: "4810",
-    AINTERACTIVE_CHROME: exe,
-  },
+  env: isolatedEnv,
   stdio: "inherit",
 });
 cleanup.defer(async () => {
@@ -118,11 +127,7 @@ const proxy = spawn(
   "target/debug/ai-server",
   ["proxy", fixedOrigin, String(dev.httpServer.address().port)],
   {
-    env: {
-      ...process.env,
-      AINTERACTIVE_PORT: "4811",
-      AINTERACTIVE_WEB_PORT: "4810",
-    },
+    env: isolatedEnv,
     stdio: "inherit",
   },
 );
@@ -144,7 +149,8 @@ await expect
   )
   .toBe(true);
 const url = web + "/projects/" + id;
-const first = await chromium.launch();
+const browserEnv = { HOME: dir, TMPDIR: dir, PATH: "/usr/bin:/bin" };
+const first = await chromium.launch({ env: browserEnv });
 try {
   const page = await first.newPage();
   await verifyPreview(page, web + "/projects/" + fixed, fixedOrigin, 19);
@@ -161,7 +167,7 @@ const args = readFileSync(flags, "utf8").trim().split("\n");
 assert(args.includes("--app=" + url));
 const rules = args.find((a) => a.startsWith("--host-resolver-rules="));
 assert(rules?.includes("MAP " + origin.slice(7) + " 127.0.0.1:"));
-const browser = await chromium.launch({ args: [rules] });
+const browser = await chromium.launch({ args: [rules], env: browserEnv });
 cleanup.defer(() => browser.close());
 const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
 const button = await verifyPreview(page, url, origin, 23);
@@ -192,6 +198,13 @@ async function verifyPreview(page, url, origin, size) {
   await button.click();
   await expect(page.locator("#compose textarea")).toBeVisible();
   assert.equal(await page.locator("#compose strong").innerText(), "button");
+  await page.locator("#compose textarea").fill("미리보기 초안");
+  await page.getByRole("button", { name: "프로젝트 설정" }).click();
+  await expect(page.locator('#settings select[name="leadAgent"]')).toHaveValue("codex");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#settings")).toBeHidden();
+  await expect(page.locator("#compose textarea")).toHaveValue("미리보기 초안");
+  assert.equal(await button.evaluate(() => performance.timeOrigin), before[1]);
   await page.locator("#compose [data-action=cancel]").click();
   return button;
 }

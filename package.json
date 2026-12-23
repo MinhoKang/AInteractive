@@ -15,7 +15,7 @@
     "check": "nice -n 12 cargo +1.100.1 check --workspace -j1 && pnpm --filter './fixtures/*' --workspace-concurrency=1 run check",
     "test": "nice -n 12 cargo +1.100.1 test --workspace -j1 -- --test-threads=1",
     "e2e": "FIXTURE_SINGLE_PROCESS=1 node tests/rust-e2e.mjs",
-    "qa": "pnpm run e2e && node tests/rust-preview.mjs && FIXTURE_SINGLE_PROCESS=1 node tests/rust-style.mjs && python3 -B tests/compat/check_v1.py"
+    "qa": "pnpm run e2e && node tests/rust-workflow.mjs && node tests/rust-preview.mjs && FIXTURE_SINGLE_PROCESS=1 node tests/rust-style.mjs && python3 -B tests/compat/check_v1.py"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",

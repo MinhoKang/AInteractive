@@ -1,5 +1,5 @@
 use wasm_bindgen::{JsCast, prelude::*};
-use web_sys::{Element, Event, EventTarget, HtmlInputElement, Window};
+use web_sys::{Element, Event, EventTarget, HtmlInputElement, HtmlSelectElement, Window};
 
 pub fn window() -> Window {
     web_sys::window().unwrap()
@@ -15,6 +15,21 @@ pub fn q(selector: &str) -> Element {
 }
 pub fn input(name: &str) -> HtmlInputElement {
     q(&format!("input[name={name}]")).unchecked_into()
+}
+pub fn select(name: &str) -> HtmlSelectElement {
+    q(&format!("select[name={name}]")).unchecked_into()
+}
+
+pub fn limit_options(name: &str) {
+    let field = select(name);
+    field.set_required(true);
+    for n in 1..=8 {
+        add(&field, "option", "", &n.to_string());
+    }
+}
+
+pub fn limit(value: &str) -> Option<u8> {
+    value.parse().ok().filter(|n| (1..=8).contains(n))
 }
 
 pub fn attr(el: &Element, key: &str, value: &str) {

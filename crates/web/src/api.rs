@@ -59,6 +59,11 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, String> {
     request(path, &init).await
 }
 
+pub async fn get_once<T: DeserializeOwned>(path: &str) -> Result<T, String> {
+    let init = RequestInit::new();
+    request(path, &init).await
+}
+
 pub async fn save<T: DeserializeOwned>(
     path: &str,
     method: &str,

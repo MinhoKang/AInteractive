@@ -1,10 +1,12 @@
 <main class="dashboard">
   <section>
     <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#icon-boxes"/></svg>내 작업 공간</p>
+    <section id="scheduler" aria-label="전체 실행 현황"></section>
     <div id="intro">
       <h1>화면을 짚고,<br> <em>댓글로</em> 이야기하세요.</h1>
       <p class="intro">실제 개발 화면에서 요소를 선택해 의견을 남기세요.<br>
-        연결한 Codex 대화에서 수정하고 검증한 결과를<br> 같은 위치에서 확인할 수 있어요.</p>
+        워커가 코드를 수정하면 연결한 Codex 대화에서 변경 내용을 검토해요.<br>
+        검토와 검증이 끝난 결과를 같은 위치에서 바로 확인할 수 있어요.</p>
       <div class="example" aria-label="화면 댓글 예시">
         <span>사용 예시</span>
         <div class="sample">
@@ -37,7 +39,8 @@
       <label>로컬 저장소 경로<input name="root" required pattern=".*\S.*" placeholder="/Users/me/projects/example" autocomplete="off"></label>
       <label>Codex 대화 제목<input name="threadName" required pattern=".*\S.*" placeholder="디자인 피드백" autocomplete="off"></label>
       <label>Codex 대화 ID<input name="threadId" required pattern=".*\S.*" placeholder="기존 대화의 고유 ID" autocomplete="off"></label>
-      <label id="approval" hidden>프로젝트 승인 코드<input name="approvalCode" type="password" autocomplete="one-time-code" disabled required></label>
+
+      <div id="execution-fields"></div>
     </fieldset>
     <p role="alert" hidden></p>
     <button class="primary w-full mt-6">

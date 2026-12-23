@@ -39,8 +39,12 @@
   </div>
   <aside class="panel">
     <div class="panelhead">
-      <h2>댓글 <sup>0</sup></h2>
+      <div class="row">
+        <h2 class="grow">댓글 <sup>0</sup></h2>
+        <button data-action="settings" aria-haspopup="dialog" aria-controls="settings">프로젝트 설정</button>
+      </div>
       <small class="truncate"></small>
+      <section id="scheduler" aria-label="전체 실행 현황"></section>
       <div class="row filters">
         <button data-action="unresolved">미해결 <span></span></button>
         <button data-action="resolved">해결 <span></span></button>
@@ -80,3 +84,31 @@
     <div class="entries"></div>
   </aside>
 </main>
+<style>
+  #settings { margin: auto; padding: 0; width: min(540px, 94vw); max-height: 94dvh; color: var(--ink); overflow: hidden; }
+  #settings::backdrop { background: #101e1980; }
+  #project-settings { display: flex; flex-direction: column; gap: 12px; padding: clamp(12px, 2.5dvh, 24px) clamp(16px, 4vw, 28px); max-height: calc(94dvh - 2px); }
+  #project-settings > * { flex: none; }
+  #settings #execution-fields { display: contents; }
+  #settings .exec-scroll { flex: 1 1 auto; min-height: 0; margin-inline: -6px; padding: 12px 6px; border-block: 1px solid var(--line); overflow: auto; overscroll-behavior: contain; }
+  #settings #exec-setup { margin: 0; padding: 0; border: 0; }
+  #settings #approval { margin: 0; }
+  #settings [role=alert] { margin: 0; max-height: 15dvh; overflow: auto; padding: 6px 10px; border-radius: 8px; }
+  #settings .primary { padding: 10px 16px; }
+  @media (max-height: 440px) {
+    #project-settings { gap: 6px; padding-block: 8px; }
+    #settings .exec-scroll { padding-block: 6px; }
+    #settings #approval input { margin-top: 0; padding-block: 5px; }
+  }
+</style>
+<dialog id="settings" class="paper" aria-labelledby="settings-title">
+  <form id="project-settings">
+    <div class="row">
+      <h2 class="grow" id="settings-title">프로젝트 설정</h2>
+      <button type="button" autofocus data-action="close-settings">닫기</button>
+    </div>
+    <div id="execution-fields"></div>
+    <p role="alert" hidden></p>
+    <button class="primary w-full">설정 저장</button>
+  </form>
+</dialog>

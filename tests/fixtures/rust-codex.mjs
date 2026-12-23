@@ -1,44 +1,110 @@
+// Disposable browser fixture only. Neither supervisor nor hc invokes an AI.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
 const repo = resolve(import.meta.dirname, "../..");
 const args = process.argv.slice(2);
-if (args.join(" ") === "queue --help") process.exit(0);
-
+const tool = basename(process.argv[1]);
 const home = dirname(dirname(process.argv[1]));
 assert.equal(dirname(home), join(repo, ".ainteractive"));
-assert.match(home.slice(home.lastIndexOf("/") + 1), /^rust-e2e-\w{6}$/);
+assert.match(basename(home), /^rust-e2e-\w{6}$/);
 assert.equal(home, realpathSync(home));
 assert.equal(process.env.AINTERACTIVE_HOME, home);
+assert.equal(process.env.HOME, home);
+if (tool === "codex" && args.join(" ") === "queue --help") process.exit(0);
+if (tool === "hc" && args.join(" ") === "ls --json") {
+  console.log("[]");
+  process.exit(0);
+}
 const read = (path) => JSON.parse(readFileSync(join(home, path), "utf8"));
 const expected = read("expected.json");
+const write = (path, data) =>
+  writeFileSync(path, JSON.stringify(data), { mode: 0o600, flag: "wx" });
+function publish(dir, name, data) {
+  const temp = join(dir, "." + name + ".tmp");
+  write(temp, data);
+  renameSync(temp, join(dir, name + ".json"));
+}
+const files = ["src/main.tsx"];
+const checks = [
+  { name: "보내기 버튼 상태 | 선택 전 비활성 확인", status: "passed" },
+];
+
+if (tool === "hc") {
+  assert.equal(args[0], "run");
+  const separator = args.indexOf("--");
+  assert(separator > 0);
+  const [exe, dir, root] = args.slice(separator + 1);
+  assert.equal(args.length, separator + 4);
+  assert.equal(exe, join(repo, "target/debug/ai-worker"));
+  assert.equal(root, expected.root);
+  assert(dir.startsWith(join(home, "tasks") + "/"));
+  assert.equal(basename(dirname(dir)), "jobs");
+  assert.equal(realpathSync(dir), dir);
+  assert.equal(statSync(dir).mode & 0o077, 0);
+  assert.equal(args[args.indexOf("--cwd") + 1], root);
+  const request = JSON.parse(readFileSync(join(dir, "request.txt"), "utf8"));
+  assert.equal(request.version, 3);
+  assert.equal(request.body, expected.body);
+  const { execution, role, priorJobs } = request;
+  assert.deepEqual(execution.lead, expected.lead ?? { agent: "codex", model: "", effort: "" });
+  let result;
+  if (role === "lead") {
+    result = priorJobs.length
+      ? { summary: "모의 검증을 마쳤습니다.", checks }
+      : { tasks: [{ instruction: "보내기 버튼 조건 수정", files }] };
+  } else {
+    assert.equal(role, "worker");
+    assert.deepEqual(request.files, files);
+    const { agent, model, effort } = execution.workers[0];
+    const gemini = agent === "gemini";
+    const mode = execution.mode === "usage" ? "잔여량 우선 선택" : "고정 실행";
+    result = {
+      status: "edited",
+      files,
+      agent,
+      model: model || (gemini ? "gemini-4-neon-high" : "gpt-5.4"),
+      reason: mode + ": " + (gemini ? "Gemini" : "Codex"),
+      summary: "보내기 버튼 비활성 조건을 수정했습니다.",
+      checks: [{ name: "타입 검사", status: "passed" }],
+    };
+    publish(dir, "agent", { agent, model: result.model, effort });
+    const response = await fetch("http://127.0.0.1:" + process.env.AINTERACTIVE_PORT + "/api/scheduler", {
+      redirect: "error", signal: AbortSignal.timeout(5000),
+    });
+    assert(response.ok);
+    const { active } = await response.json();
+    const job = active.find((item) => item.jobId === basename(dir));
+    assert.equal(job.role, "worker");
+    assert.equal(job.agent, agent);
+    assert.equal(job.model, result.model);
+    assert.equal(job.effort, effort);
+    assert(active.some((item) => item.annotationId === job.annotationId &&
+      item.role === "lead" && item.agent === execution.lead.agent));
+  }
+  publish(dir, "result", result);
+  console.log(args[args.indexOf("--name") + 1]);
+  process.exit(0);
+}
+
+assert.equal(tool, "codex");
 const message = args[4];
 assert.deepEqual(args, [
-  "queue",
-  "--thread",
-  expected.threadId,
-  "--message",
-  message,
-  "--resume",
+  "queue", "--thread", expected.threadId, "--message", message, "--resume",
 ]);
 const [comment, ...lines] = message.split("\n");
-const prefix = "사용자 댓글 · ";
-assert(comment.startsWith(prefix));
-assert.equal(JSON.parse(comment.slice(prefix.length)), expected.body);
-assert(lines.includes(join(repo, "integrations/codex/SKILL.md")));
 const commands = lines.filter((line) => line.startsWith("["));
 assert.equal(commands.length, 1);
 const argv = JSON.parse(commands[0]);
 const ref = argv.at(-1);
 assert.match(ref, /^[0-9a-f-]{36}\.1$/);
+const notice = comment.startsWith("AInteractive 작업 " + ref + " 상태 알림");
+const cli = join(repo, "target/debug/ai");
 assert.deepEqual(argv, [
-  "/usr/bin/env",
-  "AINTERACTIVE_HOME=" + home,
-  join(repo, "target/debug/ai"),
-  "claim",
-  ref,
+  "/usr/bin/env", "AINTERACTIVE_HOME=" + home, cli,
+  notice ? "status" : "claim", ref,
 ]);
 
 const file = join("tasks", ref, "auth.json");
@@ -51,19 +117,9 @@ assert.equal(auth.root, expected.root);
 assert.equal(auth.projectId, expected.id);
 const url = "http://127.0.0.1:" + process.env.AINTERACTIVE_PORT;
 assert.equal(auth.apiUrl, url);
-const task = url + "/internal/tasks/" + auth.id;
-const headers = {
-  authorization: "Bearer " + auth.token,
-  "content-type": "application/json",
-};
-const request = (path, options) =>
-  fetch(path, {
-    redirect: "error",
-    signal: AbortSignal.timeout(5000),
-    ...options,
-  });
-assert.equal((await request(task)).status, 401);
-const { project, annotation } = await (await request(task, { headers })).json();
+const run = (verb) =>
+  JSON.parse(execFileSync(cli, [verb, ref], { timeout: 10000, encoding: "utf8" }));
+const { project, annotation } = run(notice ? "status" : "claim");
 assert.equal(project.id, expected.id);
 assert.equal(project.threadId, expected.threadId);
 assert.equal(project.origin, expected.origin);
@@ -71,30 +127,28 @@ assert.equal(project.root, expected.root);
 assert.equal(annotation.id, auth.id);
 assert.equal(annotation.projectId, expected.id);
 assert.equal(annotation.body, expected.body);
-const count = 1 + (annotation.target.additionalTargets?.length ?? 0);
-assert.deepEqual(
-  lines.filter((line) => line.startsWith("선택한 요소 · ")),
-  count > 1 ? [`선택한 요소 · ${count}개`] : [],
-);
-assert.equal(annotation.status, "dispatched");
-for (const event of [
-  {
-    status: "in_progress",
-    message: expected.threadName + "에서 작업을 시작했습니다.",
-  },
-  { status: "verifying", message: "전송 상태를 확인합니다." },
-  {
-    status: "review_required",
-    message: "모의 검증을 마쳤습니다.",
-    files: ["src/main.tsx"],
-    checks: [{ name: "보내기 버튼 상태", status: "passed" }],
-  },
-]) {
-  const response = await request(task + "/events", {
-    headers,
-    method: "POST",
-    body: JSON.stringify({ eventId: randomUUID(), ...event }),
+assert.equal(annotation.workflowVersion, 3);
+if (notice) {
+  assert.equal(annotation.status, "review_required");
+  assert.deepEqual(annotation.files, files);
+  assert.deepEqual(annotation.checks, checks);
+  write(join(home, auth.id + ".notice"), annotation.status);
+} else {
+  const prefix = "사용자 댓글 · ";
+  assert(comment.startsWith(prefix));
+  assert.equal(JSON.parse(comment.slice(prefix.length)), expected.body);
+  assert(lines.includes(join(repo, "integrations/codex/SKILL.md")));
+  assert(message.includes("delegate"));
+  const count = 1 + (annotation.target.additionalTargets?.length ?? 0);
+  assert.deepEqual(
+    lines.filter((line) => line.startsWith("선택한 요소 · ")),
+    count > 1 ? [`선택한 요소 · ${count}개`] : [],
+  );
+  assert.equal(annotation.status, "dispatched");
+  const response = await fetch(url + "/internal/tasks/" + auth.id, {
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
   });
-  assert(response.ok);
-  await response.body.cancel();
+  assert.equal(response.status, 401);
+  run("delegate");
 }

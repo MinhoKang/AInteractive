@@ -1,19 +1,280 @@
 use crate::{
-    api,
+    AgentsState, api,
     dom::*,
-    model::{Annotation, Project},
+    model::{
+        AgentCatalog, AgentConfig, Annotation, Execution, MAX_WORKERS, Project, agent_display,
+        default_gemini_model, is_gemini_model_id,
+    },
     valid_project, with_app,
 };
 use serde_json::json;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
+use web_sys::{Element, HtmlDialogElement, HtmlSelectElement};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExecForm {
+    pub original_execution: Option<Execution>,
+    pub orch_model: String,
+    pub orch_effort: String,
+    pub lead: AgentConfig,
+    pub max_leads: u8,
+    pub max_workers_per_lead: u8,
+    pub mode: String,
+    pub workers: Vec<AgentConfig>,
+}
+
+impl Default for ExecForm {
+    fn default() -> Self {
+        Self::from_execution(None)
+    }
+}
+
+fn normalize(agent: &AgentConfig, gemini: Option<&AgentCatalog>) -> AgentConfig {
+    let mut value = agent.clone();
+    if value.agent == "gemini" {
+        if !is_gemini_model_id(&value.model) {
+            value.model = default_gemini_model(gemini);
+        }
+        value.effort.clear();
+    }
+    value
+}
+
+impl ExecForm {
+    pub fn from_execution(original: Option<&Execution>) -> Self {
+        let exec = original.cloned().unwrap_or_default();
+        let mode = match exec.mode.as_str() {
+            "priority" | "usage" => exec.mode.clone(),
+            _ => "fixed".into(),
+        };
+        let mut workers: Vec<AgentConfig> = exec
+            .workers
+            .iter()
+            .take(MAX_WORKERS)
+            .filter(|w| matches!(w.agent.as_str(), "codex" | "gemini"))
+            .map(|w| normalize(w, None))
+            .collect();
+        if workers.is_empty() {
+            workers.push(AgentConfig::codex_default());
+        }
+        if mode == "fixed" && workers.len() > 1 {
+            workers.truncate(1);
+        }
+        Self {
+            original_execution: original.cloned(),
+            lead: normalize(&exec.lead, None),
+            max_leads: exec.max_leads,
+            max_workers_per_lead: exec.max_workers_per_lead,
+            orch_model: exec.orchestrator.model.clone(),
+            orch_effort: exec.orchestrator.effort.clone(),
+            mode,
+            workers,
+        }
+    }
+
+    fn fixed_agent(&self) -> &'static str {
+        match self.workers.first().map(|w| w.agent.as_str()) {
+            Some("gemini") => "gemini",
+            _ => "codex",
+        }
+    }
+
+    fn has_duplicates(&self) -> bool {
+        if self.mode == "fixed" {
+            return false;
+        }
+        for (i, worker) in self.workers.iter().enumerate() {
+            if self.workers[..i].contains(worker) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn to_execution(&self, gemini_catalog: Option<&AgentCatalog>) -> Execution {
+        let count = if self.mode == "fixed" { 1 } else { MAX_WORKERS };
+        let mut workers: Vec<_> = self
+            .workers
+            .iter()
+            .take(count)
+            .map(|w| normalize(w, gemini_catalog))
+            .collect();
+        if workers.is_empty() {
+            workers.push(AgentConfig::codex_default());
+        }
+        Execution {
+            lead: normalize(&self.lead, gemini_catalog),
+            max_leads: self.max_leads,
+            max_workers_per_lead: self.max_workers_per_lead,
+            orchestrator: AgentConfig {
+                agent: "codex".into(),
+                model: self.orch_model.clone(),
+                effort: self.orch_effort.clone(),
+            },
+            mode: self.mode.clone(),
+            workers,
+            backend: "herdr".into(),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Dashboard {
     pub editing: Option<String>,
     pub busy: bool,
+    pub exec: ExecForm,
+}
+
+pub(crate) fn effort_label(effort: &str) -> String {
+    match effort {
+        "none" => "없음 (none)".into(),
+        "minimal" => "최소 (minimal)".into(),
+        "low" => "낮음 (low)".into(),
+        "medium" => "보통 (medium)".into(),
+        "high" => "높음 (high)".into(),
+        "xhigh" => "매우 높음 (xhigh)".into(),
+        other => other.to_owned(),
+    }
+}
+
+fn populate_select(
+    el: &HtmlSelectElement,
+    default_label: Option<&str>,
+    options: &[(String, String)],
+    selected: &str,
+) {
+    el.set_text_content(None);
+    let mut has_selected = selected.is_empty() && default_label.is_some();
+    if let Some(label) = default_label {
+        attr(&add(el, "option", "", label), "value", "");
+    }
+    for (id, label) in options {
+        if id == selected {
+            has_selected = true;
+        }
+        let opt = add(el, "option", "", label);
+        attr(&opt, "value", id);
+        if id != label {
+            attr(&opt, "title", id);
+        }
+    }
+    if !selected.is_empty() && !has_selected {
+        let opt = add(el, "option", "", selected);
+        attr(&opt, "value", selected);
+        attr(&opt, "title", selected);
+    }
+    el.set_value(selected);
+    if selected.is_empty() {
+        let _ = el.remove_attribute("title");
+    } else {
+        attr(el, "title", selected);
+    }
+}
+
+fn codex_model_options(catalog: Option<&AgentCatalog>) -> Vec<(String, String)> {
+    let Some(cat) = catalog else {
+        return Vec::new();
+    };
+    cat.models
+        .iter()
+        .map(|m| {
+            let label = if m.name.is_empty() {
+                m.id.clone()
+            } else {
+                m.name.clone()
+            };
+            (m.id.clone(), label)
+        })
+        .collect()
+}
+
+fn codex_effort_options(catalog: Option<&AgentCatalog>, model_id: &str) -> Vec<(String, String)> {
+    let Some(cat) = catalog else {
+        return Vec::new();
+    };
+    let efforts: Vec<String> = if !model_id.is_empty() {
+        if let Some(model) = cat.models.iter().find(|m| m.id == model_id) {
+            model.efforts.clone()
+        } else {
+            Vec::new()
+        }
+    } else {
+        const ORDER: [&str; 6] = ["none", "minimal", "low", "medium", "high", "xhigh"];
+        let mut union = Vec::new();
+        for tier in ORDER {
+            if cat
+                .models
+                .iter()
+                .any(|m| m.efforts.iter().any(|e| e == tier))
+            {
+                union.push(tier.to_owned());
+            }
+        }
+        union
+    };
+    efforts
+        .into_iter()
+        .map(|e| {
+            let label = effort_label(&e);
+            (e, label)
+        })
+        .collect()
+}
+
+fn gemini_model_options(catalog: Option<&AgentCatalog>) -> Vec<(String, String)> {
+    let Some(cat) = catalog else {
+        return Vec::new();
+    };
+    cat.models
+        .iter()
+        .filter(|m| is_gemini_model_id(&m.id))
+        .map(|m| {
+            let label = if m.name.is_empty() {
+                m.id.clone()
+            } else {
+                m.name.clone()
+            };
+            (m.id.clone(), label)
+        })
+        .collect()
+}
+
+fn worker_default(agent: &str, agents: &AgentsState) -> AgentConfig {
+    if agent == "gemini" {
+        AgentConfig {
+            agent: "gemini".into(),
+            model: default_gemini_model(agents.agent("gemini")),
+            effort: String::new(),
+        }
+    } else {
+        AgentConfig::codex_default()
+    }
+}
+
+pub fn settings() -> HtmlDialogElement {
+    q("#settings").unchecked_into()
 }
 
 impl Dashboard {
+    pub fn mount_execution(&self, agents: &AgentsState) {
+        q("#execution-fields").set_inner_html(include_str!("execution.html"));
+        limit_options("maxLeads");
+        limit_options("maxWorkersPerLead");
+        self.render_execution(agents);
+    }
+
+    pub fn open_settings(&mut self, project: &Project, agents: &AgentsState) {
+        if self.busy {
+            return;
+        }
+        self.editing = Some(project.id.clone());
+        self.exec = ExecForm::from_execution(project.execution.as_ref());
+        self.mount_execution(agents);
+        self.form("");
+        let _ = settings().show_modal();
+    }
+
     pub fn list(&self, projects: &[Project]) {
         hide("#intro", !projects.is_empty());
         hide("#projects", projects.is_empty());
@@ -32,12 +293,12 @@ impl Dashboard {
             );
             let info = add(&link, "div", "grow min-w-0", "");
             add(&info, "strong", "", &p.name);
-            add(
-                &info,
-                "small",
-                "",
-                &format!("{} · {}", p.origin, p.thread_name),
-            );
+            let mut subtitle = format!("{} · {}", p.origin, p.thread_name);
+            if let Some(summary) = p.execution.as_ref().and_then(Execution::summary_label) {
+                subtitle.push_str(" · ");
+                subtitle.push_str(&summary);
+            }
+            add(&info, "small", "", &subtitle);
             icon(&link, "chevron-right", "");
             let edit = button(&row, "edit", "pencil", "", self.busy);
             attr(&edit, "title", "프로젝트 수정");
@@ -81,7 +342,7 @@ impl Dashboard {
         }
     }
 
-    pub fn edit(&mut self, p: Option<&Project>) {
+    pub fn edit(&mut self, p: Option<&Project>, agents: &AgentsState) {
         if self.busy {
             return;
         }
@@ -94,9 +355,395 @@ impl Dashboard {
             input(name).set_value(fields.map_or("", |values| values[i]));
         }
         input("approvalCode").set_value("");
+        self.exec = ExecForm::from_execution(p.and_then(|p| p.execution.as_ref()));
         self.form("");
+        self.render_execution(agents);
         if p.is_some() {
             let _ = input("name").focus();
+        }
+    }
+
+    pub fn sync_catalog(&mut self, agents: &AgentsState) {
+        self.render_execution(agents);
+    }
+
+    pub fn set_mode(&mut self, mode: &str, agents: &AgentsState) {
+        if self.busy || !matches!(mode, "fixed" | "priority" | "usage") {
+            return;
+        }
+        self.exec.mode = mode.to_owned();
+        if self.exec.workers.is_empty() {
+            self.exec.workers.push(AgentConfig::codex_default());
+        }
+        self.render_execution(agents);
+    }
+
+    pub fn set_fixed_agent(&mut self, agent: &str, agents: &AgentsState) {
+        if self.busy || !matches!(agent, "codex" | "gemini") {
+            return;
+        }
+        if self.exec.workers.is_empty() {
+            self.exec.workers.push(AgentConfig::codex_default());
+        }
+        if self.exec.workers[0].agent != agent {
+            self.exec.workers[0] = worker_default(agent, agents);
+        }
+        self.render_execution(agents);
+    }
+
+    pub fn add_worker(&mut self, agent: &str, agents: &AgentsState) {
+        if self.busy
+            || self.exec.mode == "fixed"
+            || self.exec.workers.len() >= MAX_WORKERS
+            || !matches!(agent, "codex" | "gemini")
+        {
+            return;
+        }
+        self.exec.workers.push(worker_default(agent, agents));
+        self.render_execution(agents);
+    }
+
+    pub fn move_worker(&mut self, idx: usize, up: bool, agents: &AgentsState) {
+        if self.busy || self.exec.mode == "fixed" || idx >= self.exec.workers.len() {
+            return;
+        }
+        if up && idx > 0 {
+            self.exec.workers.swap(idx - 1, idx);
+        } else if !up && idx + 1 < self.exec.workers.len() {
+            self.exec.workers.swap(idx, idx + 1);
+        } else {
+            return;
+        }
+        self.render_execution(agents);
+    }
+
+    pub fn remove_worker(&mut self, idx: usize, agents: &AgentsState) {
+        if self.busy
+            || self.exec.mode == "fixed"
+            || self.exec.workers.len() <= 1
+            || idx >= self.exec.workers.len()
+        {
+            return;
+        }
+        self.exec.workers.remove(idx);
+        self.render_execution(agents);
+    }
+
+    pub fn on_change(&mut self, el: &Element, agents: &AgentsState) {
+        if self.busy {
+            return;
+        }
+        if let Some(field) = el.get_attribute("data-worker-field")
+            && let Some(idx) = el
+                .get_attribute("data-idx")
+                .and_then(|s| s.parse::<usize>().ok())
+            && let Some(worker) = self.exec.workers.get_mut(idx)
+            && let Ok(sel) = el.clone().dyn_into::<HtmlSelectElement>()
+        {
+            match field.as_str() {
+                "model" => {
+                    worker.model = sel.value();
+                    if worker.agent == "gemini" {
+                        worker.effort.clear();
+                    }
+                }
+                "effort" if worker.agent == "codex" => {
+                    worker.effort = sel.value();
+                }
+                _ => return,
+            }
+            self.render_execution(agents);
+            return;
+        }
+        let Some(name) = el.get_attribute("name") else {
+            return;
+        };
+        let Ok(sel) = el.clone().dyn_into::<HtmlSelectElement>() else {
+            return;
+        };
+        match name.as_str() {
+            "leadAgent" => {
+                self.exec.lead = match sel.value().as_str() {
+                    "gemini" => AgentConfig::gemini_default(),
+                    "codex" => AgentConfig::codex_default(),
+                    _ => return,
+                }
+            }
+            "leadModel" => {
+                self.exec.lead.model = sel.value();
+                self.exec.lead.effort.clear();
+            }
+            "leadEffort" if self.exec.lead.agent == "codex" => self.exec.lead.effort = sel.value(),
+            "maxLeads" | "maxWorkersPerLead" => {
+                let Some(value) = limit(&sel.value()) else {
+                    return;
+                };
+                if name == "maxLeads" {
+                    self.exec.max_leads = value;
+                } else {
+                    self.exec.max_workers_per_lead = value;
+                }
+                return;
+            }
+            "orchModel" => self.exec.orch_model = sel.value(),
+            "orchEffort" => self.exec.orch_effort = sel.value(),
+            _ => return,
+        }
+        self.render_execution(agents);
+    }
+
+    pub fn render_execution(&self, agents: &AgentsState) {
+        if document().get_element_by_id("exec-setup").is_none() {
+            return;
+        }
+        disable("#refresh-agents", self.busy || agents.loading);
+        q("#refresh-agents span").set_text_content(Some(if agents.loading {
+            "불러오는 중…"
+        } else {
+            "새로고침"
+        }));
+        self.render_agent_status(agents);
+
+        let codex_cat = agents.agent("codex");
+        let gemini_cat = agents.agent("gemini");
+        let codex_models = codex_model_options(codex_cat);
+        let gemini_models = gemini_model_options(gemini_cat);
+
+        populate_select(
+            &select("orchModel"),
+            Some("세션 기본값 (상속)"),
+            &codex_models,
+            &self.exec.orch_model,
+        );
+        populate_select(
+            &select("orchEffort"),
+            Some("기본값 (상속)"),
+            &codex_effort_options(codex_cat, &self.exec.orch_model),
+            &self.exec.orch_effort,
+        );
+
+        let lead = &self.exec.lead;
+        let gemini = lead.agent == "gemini";
+        select("leadAgent").set_value(&lead.agent);
+        populate_select(
+            &select("leadModel"),
+            (!gemini).then_some("Codex 기본값"),
+            if gemini {
+                &gemini_models
+            } else {
+                &codex_models
+            },
+            &lead.model,
+        );
+        let effort = select("leadEffort");
+        effort.set_disabled(gemini);
+        if gemini {
+            populate_select(&effort, Some("모델에 포함"), &[], "");
+        } else {
+            populate_select(
+                &effort,
+                Some("기본값"),
+                &codex_effort_options(codex_cat, &lead.model),
+                &lead.effort,
+            );
+        }
+        select("maxLeads").set_value(&self.exec.max_leads.to_string());
+        select("maxWorkersPerLead").set_value(&self.exec.max_workers_per_lead.to_string());
+
+        for mode in ["fixed", "priority", "usage"] {
+            attr(
+                &q(&format!("[data-action=exec-mode][data-mode={mode}]")),
+                "aria-pressed",
+                &(self.exec.mode == mode).to_string(),
+            );
+        }
+        let hint = match self.exec.mode.as_str() {
+            "priority" => "설정한 순서대로 사용 가능한 첫 워커를 선택합니다.",
+            "usage" => "남은 사용량(5시간/주간 최소)이 많은 워커를 자동으로 선택합니다.",
+            _ => "선택한 단일 워커로만 실행합니다. (기존 프로젝트 기본값: Codex)",
+        };
+        q("#exec-mode-hint").set_text_content(Some(hint));
+
+        let is_fixed = self.exec.mode == "fixed";
+        hide("#fixed-picker", !is_fixed);
+        hide("#worker-add", is_fixed);
+        let count_text = if is_fixed {
+            String::new()
+        } else {
+            format!("{} / {MAX_WORKERS}", self.exec.workers.len())
+        };
+        q("#worker-count").set_text_content(Some(&count_text));
+        if is_fixed {
+            let fixed = self.exec.fixed_agent();
+            for agent in ["codex", "gemini"] {
+                attr(
+                    &q(&format!("[data-action=fixed-agent][data-agent={agent}]")),
+                    "aria-pressed",
+                    &(fixed == agent).to_string(),
+                );
+            }
+        } else {
+            let full = self.exec.workers.len() >= MAX_WORKERS;
+            for agent in ["codex", "gemini"] {
+                disable(
+                    &format!("[data-action=add-worker][data-agent={agent}]"),
+                    self.busy || full,
+                );
+            }
+        }
+
+        let list = q("#worker-list");
+        list.set_text_content(None);
+        let visible_count = if is_fixed {
+            1.min(self.exec.workers.len())
+        } else {
+            self.exec.workers.len()
+        };
+        for (idx, worker) in self.exec.workers.iter().take(visible_count).enumerate() {
+            let card = add(&list, "div", "exec-card", "");
+            if !is_fixed {
+                let head = add(&card, "div", "exec-worker-head", "");
+                add(&head, "span", "badge", &format!("{}순위", idx + 1));
+                add(&head, "strong", "", agent_display(&worker.agent));
+                let actions = add(&head, "div", "exec-worker-actions", "");
+                let up = button(&actions, "move-worker", "", "↑", self.busy || idx == 0);
+                up.set_class_name("exec-mini");
+                attr(&up, "type", "button");
+                attr(&up, "title", "위로 이동");
+                attr(&up, "data-idx", &idx.to_string());
+                attr(&up, "data-dir", "up");
+                let down = button(
+                    &actions,
+                    "move-worker",
+                    "",
+                    "↓",
+                    self.busy || idx + 1 >= visible_count,
+                );
+                down.set_class_name("exec-mini");
+                attr(&down, "type", "button");
+                attr(&down, "title", "아래로 이동");
+                attr(&down, "data-idx", &idx.to_string());
+                attr(&down, "data-dir", "down");
+                let del = button(
+                    &actions,
+                    "remove-worker",
+                    "",
+                    "삭제",
+                    self.busy || visible_count <= 1,
+                );
+                del.set_class_name("exec-mini");
+                attr(&del, "type", "button");
+                attr(&del, "data-idx", &idx.to_string());
+            }
+            if worker.agent == "gemini" {
+                let wrap = add(&card, "div", "", "");
+                let lbl = add(&wrap, "label", "", "모델");
+                let sel_el = add(&lbl, "select", "", "");
+                attr(&sel_el, "data-worker-field", "model");
+                attr(&sel_el, "data-idx", &idx.to_string());
+                let sel: HtmlSelectElement = sel_el.unchecked_into();
+                let selected = if worker.model.is_empty() || !is_gemini_model_id(&worker.model) {
+                    default_gemini_model(gemini_cat)
+                } else {
+                    worker.model.clone()
+                };
+                populate_select(&sel, None, &gemini_models, &selected);
+                add(
+                    &wrap,
+                    "small",
+                    "exec-note",
+                    "Gemini 모델 ID에 추론 강도가 포함됩니다.",
+                );
+            } else {
+                let grid = add(&card, "div", "exec-grid", "");
+                let model_lbl = add(&grid, "label", "", "모델");
+                let model_el = add(&model_lbl, "select", "", "");
+                attr(&model_el, "data-worker-field", "model");
+                attr(&model_el, "data-idx", &idx.to_string());
+                let model_sel: HtmlSelectElement = model_el.unchecked_into();
+                populate_select(
+                    &model_sel,
+                    Some("Codex 기본값"),
+                    &codex_models,
+                    &worker.model,
+                );
+
+                let effort_lbl = add(&grid, "label", "", "추론 강도");
+                let effort_el = add(&effort_lbl, "select", "", "");
+                attr(&effort_el, "data-worker-field", "effort");
+                attr(&effort_el, "data-idx", &idx.to_string());
+                let effort_sel: HtmlSelectElement = effort_el.unchecked_into();
+                populate_select(
+                    &effort_sel,
+                    Some("기본값"),
+                    &codex_effort_options(codex_cat, &worker.model),
+                    &worker.effort,
+                );
+            }
+        }
+        hide("#worker-dup", !self.exec.has_duplicates());
+    }
+
+    fn render_agent_status(&self, agents: &AgentsState) {
+        let box_el = q("#agent-status");
+        box_el.set_text_content(None);
+        if agents.loading && agents.data.is_none() {
+            add(
+                &box_el,
+                "div",
+                "exec-status-msg",
+                "에이전트 모델과 잔여 사용량을 확인하는 중…",
+            );
+            return;
+        }
+        if agents.data.is_none() && agents.failed {
+            add(
+                &box_el,
+                "div",
+                "exec-status-msg",
+                "에이전트 상태 확인 불가 (알 수 없음 · 오프라인 상태에서도 프로젝트를 저장할 수 있습니다.)",
+            );
+            return;
+        }
+        for key in ["codex", "gemini"] {
+            let chip = add(&box_el, "div", "exec-chip", "");
+            let top = add(&chip, "div", "exec-chip-top", "");
+            let info = agents.agent(key);
+            let avail = info.is_some_and(|a| a.available);
+            add(
+                &top,
+                "span",
+                if avail { "exec-dot ok" } else { "exec-dot" },
+                "",
+            );
+            add(&top, "span", "", agent_display(key));
+            let state_text = match info {
+                Some(a) if a.available => "연결됨",
+                Some(_) => "미연결",
+                None => "확인 불가",
+            };
+            add(&top, "small", "ml-auto", state_text);
+            let usage = match info.and_then(|a| a.remaining) {
+                Some(rem) => {
+                    let mut line = format!("잔여 {rem}%");
+                    if let Some(ts) = info.and_then(|a| a.reset_at)
+                        && ts > 0
+                    {
+                        line.push_str(&format!(" · 초기화 {}", date((ts as u64) * 1000)));
+                    }
+                    line
+                }
+                None => "잔여량 알 수 없음".to_owned(),
+            };
+            add(&chip, "small", "", &usage);
+        }
+        if agents.failed {
+            add(
+                &box_el,
+                "div",
+                "exec-status-msg",
+                "최신 상태 새로고침에 실패해 이전 정보를 표시하고 있습니다.",
+            );
         }
     }
 
@@ -105,10 +752,23 @@ impl Dashboard {
         let approval = error.starts_with("프로젝트 승인 코드");
         hide("#approval", !approval);
         input("approvalCode").set_disabled(!approval);
-        hide("[data-action=reset]", !editing);
-        for selector in ["[data-action=reset]", ".paper fieldset", ".paper .primary"] {
-            disable(selector, self.busy);
+        disable(".paper fieldset", self.busy);
+        disable(".paper .primary", self.busy);
+        alert(".paper [role=alert]", error);
+        if approval {
+            let _ = input("approvalCode").focus();
         }
+        if document().get_element_by_id("settings").is_some() {
+            disable("[data-action=close-settings]", self.busy);
+            q("#settings .primary").set_text_content(Some(if self.busy {
+                "저장 중…"
+            } else {
+                "설정 저장"
+            }));
+            return;
+        }
+        hide("[data-action=reset]", !editing);
+        disable("[data-action=reset]", self.busy);
         q(".paper h2").set_text_content(Some(if editing {
             "프로젝트 수정"
         } else {
@@ -126,30 +786,59 @@ impl Dashboard {
         } else {
             "프로젝트 등록"
         }));
-        alert(".paper [role=alert]", error);
     }
 
-    pub fn submit(&mut self, projects: &[Project], generation: u64) {
+    pub fn submit(&mut self, projects: &[Project], agents: &AgentsState, generation: u64) {
         if self.busy {
             return;
         }
-        let get = |k| input(k).value().trim().to_owned();
-        let origin = get("origin");
-        let mut data = json!({"name":get("name"),"origin":origin.strip_suffix('/').unwrap_or(&origin),
-            "root":get("root"),"threadName":get("threadName"),"threadId":get("threadId")});
+        if self.exec.has_duplicates() {
+            self.form("같은 에이전트·모델·추론 강도 조합의 워커를 중복 등록할 수 없습니다.");
+            return;
+        }
+        let modal = document().get_element_by_id("settings").is_some();
+        let id = self.editing.clone();
+        let mut data = if modal {
+            let Some(project) = projects.iter().find(|p| Some(&p.id) == id.as_ref()) else {
+                return;
+            };
+            if project.execution != self.exec.original_execution {
+                self.form(
+                    "실행 설정이 변경되었습니다. 설정 창을 다시 열어 최신 내용을 확인해 주세요.",
+                );
+                return;
+            }
+            json!({})
+        } else {
+            let get = |k| input(k).value().trim().to_owned();
+            let origin = get("origin");
+            json!({
+                "name": get("name"),
+                "origin": origin.strip_suffix('/').unwrap_or(&origin),
+                "root": get("root"),
+                "threadName": get("threadName"),
+                "threadId": get("threadId"),
+            })
+        };
+        let exec = self.exec.to_execution(agents.agent("gemini"));
+        if modal || self.exec.original_execution.is_some() || !exec.is_default() {
+            data["execution"] = json!(exec);
+        }
         let code = input("approvalCode");
         if !code.disabled() {
             data["approvalCode"] = json!(code.value().trim());
             code.set_value("");
         }
-        let id = self.editing.clone();
         let (method, path) = match &id {
             Some(id) => ("PATCH", api::project(id)),
             None => ("POST", "/projects".to_owned()),
         };
         self.busy = true;
         self.form("");
-        self.list(projects);
+        self.render_execution(agents);
+        if !modal {
+            self.list(projects);
+        }
         spawn_local(async move {
             let result = api::save::<Project>(&path, method, Some(data))
                 .await
@@ -165,6 +854,17 @@ impl Dashboard {
                     return;
                 }
                 match result {
+                    Ok(p) if modal => {
+                        app.home.busy = false;
+                        if let Some(w) = &mut app.workspace {
+                            w.project.execution = p.execution.clone();
+                        }
+                        if let Some(item) = app.projects.iter_mut().find(|item| item.id == p.id) {
+                            item.execution = p.execution;
+                        }
+                        settings().close();
+                        app.refresh();
+                    }
                     Ok(p) => {
                         let path = api::project(&p.id);
                         app.projects.retain(|item| item.id != p.id);
@@ -174,10 +874,135 @@ impl Dashboard {
                     Err(message) => {
                         app.home.busy = false;
                         app.home.form(&message);
-                        app.home.list(&app.projects);
+                        app.home.render_execution(&app.agents);
+                        if !modal {
+                            app.home.list(&app.projects);
+                        }
                     }
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_lead_is_inherited_until_gemini_is_selected() {
+        let mut form = ExecForm::default();
+        assert!(form.to_execution(None).is_default());
+        assert_eq!(form.lead, AgentConfig::codex_default());
+        form.lead = AgentConfig::gemini_default();
+        let saved = form.to_execution(None);
+        assert!(!saved.is_default());
+        assert_eq!(
+            json!(saved.lead),
+            json!({"agent":"gemini","model":"gemini-4-neon-high","effort":""})
+        );
+        assert_eq!(
+            ExecForm::from_execution(Some(&saved)).to_execution(None),
+            saved
+        );
+        form.lead = AgentConfig::codex_default();
+        assert!(form.to_execution(None).is_default());
+        form.max_leads = 8;
+        form.max_workers_per_lead = 4;
+        let saved = form.to_execution(None);
+        assert!(!saved.is_default());
+        assert_eq!(json!(saved)["maxLeads"], 8);
+        assert_eq!(json!(saved)["maxWorkersPerLead"], 4);
+        assert_eq!(
+            ExecForm::from_execution(Some(&saved)).to_execution(None),
+            saved
+        );
+    }
+
+    #[test]
+    fn roundtrips_eight_workers_without_truncation_even_offline() {
+        let original = Execution {
+            orchestrator: AgentConfig {
+                agent: "codex".into(),
+                model: "gpt-5.4".into(),
+                effort: "high".into(),
+            },
+            mode: "priority".into(),
+            workers: vec![
+                AgentConfig {
+                    agent: "codex".into(),
+                    model: "gpt-5.4".into(),
+                    effort: "high".into(),
+                },
+                AgentConfig {
+                    agent: "gemini".into(),
+                    model: "gemini-4-neon-high".into(),
+                    effort: "".into(),
+                },
+                AgentConfig {
+                    agent: "codex".into(),
+                    model: "gpt-5.4".into(),
+                    effort: "medium".into(),
+                },
+                AgentConfig {
+                    agent: "gemini".into(),
+                    model: "gemini-3-flash".into(),
+                    effort: "".into(),
+                },
+                AgentConfig {
+                    agent: "codex".into(),
+                    model: "gpt-5.3-codex".into(),
+                    effort: "low".into(),
+                },
+                AgentConfig {
+                    agent: "gemini".into(),
+                    model: "gemini-2.5-pro".into(),
+                    effort: "".into(),
+                },
+                AgentConfig {
+                    agent: "codex".into(),
+                    model: "".into(),
+                    effort: "".into(),
+                },
+                AgentConfig {
+                    agent: "gemini".into(),
+                    model: "gemini-4-neon-medium".into(),
+                    effort: "".into(),
+                },
+            ],
+            ..Execution::default()
+        };
+        let form = ExecForm::from_execution(Some(&original));
+        assert_eq!(form.workers.len(), 8);
+        assert!(!form.has_duplicates());
+        assert_eq!(form.to_execution(None), original);
+    }
+
+    #[test]
+    fn avoids_static_placeholder_options_when_catalog_missing() {
+        assert!(codex_model_options(None).is_empty());
+        assert!(codex_effort_options(None, "").is_empty());
+        assert!(codex_effort_options(None, "gpt-5.4").is_empty());
+        assert!(gemini_model_options(None).is_empty());
+    }
+
+    #[test]
+    fn fixed_mode_resolves_empty_gemini_to_neon_high_and_keeps_single_worker() {
+        let input = Execution {
+            orchestrator: AgentConfig::codex_default(),
+            mode: "fixed".into(),
+            workers: vec![AgentConfig {
+                agent: "gemini".into(),
+                model: String::new(),
+                effort: "high".into(),
+            }],
+            ..Execution::default()
+        };
+        let form = ExecForm::from_execution(Some(&input));
+        let out = form.to_execution(None);
+        assert_eq!(out.workers.len(), 1);
+        assert_eq!(out.workers[0].agent, "gemini");
+        assert_eq!(out.workers[0].model, "gemini-4-neon-high");
+        assert_eq!(out.workers[0].effort, "");
     }
 }

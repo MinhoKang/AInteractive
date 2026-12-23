@@ -1,7 +1,7 @@
 use crate::{
     api,
     dom::*,
-    model::{Annotation, MAX_TARGETS, Outcome, Status, Target},
+    model::{Annotation, MAX_TARGETS, Outcome, Status, Target, TaskWorker},
     with_app,
     workspace::Workspace,
 };
@@ -311,7 +311,10 @@ impl Workspace {
             if let Some(note) = a.status.card_note(&a.events) {
                 add(&summary, "small", &format!("mb-3 {class}"), note);
             }
-            let tail = add(&summary, "small", "row", &date(a.created_at));
+            let tail = add(&summary, "small", "row flex-wrap", &date(a.created_at));
+            if let Some(worker_label) = a.worker.as_ref().and_then(TaskWorker::label) {
+                add(&tail, "span", "badge truncate", &worker_label);
+            }
             if lost {
                 add(&tail, "b", "", "대상 확인 필요");
             }
@@ -409,6 +412,31 @@ impl Workspace {
                 "미접수 확인 후 전달 취소",
                 self.busy || a.events.is_empty(),
             );
+        }
+        if let Some(worker) = a.worker.as_ref().filter(|w| w.has_content()) {
+            add(&el, "h4", "", "실행 워커");
+            if let Some(worker_label) = worker.label() {
+                let row = add(&el, "div", "row flex-wrap mb-1", "");
+                add(&row, "span", "badge", &worker_label);
+                if !worker.reason.is_empty() {
+                    add(&row, "small", "", &worker.reason);
+                }
+            } else if !worker.reason.is_empty() {
+                add(&el, "small", "mb-1", &worker.reason);
+            }
+            if !worker.summary.is_empty() {
+                add(&el, "p", "mb-1", &worker.summary);
+            }
+            for check in &worker.checks {
+                let row = add(&el, "div", "row mb-1", "");
+                let (class, text) = match check.status {
+                    Outcome::Passed => ("badge passed", "통과"),
+                    Outcome::Skipped => ("badge skipped", "미실행"),
+                    Outcome::Failed => ("badge failed", "실패"),
+                };
+                add(&row, "span", class, text);
+                row.append_with_str_1(&check.name).unwrap();
+            }
         }
         add(&el, "h4", "", "진행 기록");
         for e in &a.events {

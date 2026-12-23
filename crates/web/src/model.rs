@@ -2,6 +2,179 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentConfig {
+    pub agent: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+}
+
+impl AgentConfig {
+    pub fn gemini_default() -> Self {
+        Self {
+            agent: "gemini".into(),
+            model: FALLBACK_GEMINI_MODEL.into(),
+            effort: String::new(),
+        }
+    }
+
+    pub fn codex_default() -> Self {
+        Self {
+            agent: "codex".into(),
+            model: String::new(),
+            effort: String::new(),
+        }
+    }
+
+    pub fn is_codex_default(&self) -> bool {
+        self.agent == "codex" && self.model.is_empty() && self.effort.is_empty()
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Execution {
+    pub orchestrator: AgentConfig,
+    pub lead: AgentConfig,
+    pub max_leads: u8,
+    pub max_workers_per_lead: u8,
+    pub mode: String,
+    pub workers: Vec<AgentConfig>,
+    pub backend: String,
+}
+
+impl Default for Execution {
+    fn default() -> Self {
+        Self {
+            orchestrator: AgentConfig::codex_default(),
+            lead: AgentConfig::codex_default(),
+            max_leads: 1,
+            max_workers_per_lead: 1,
+            mode: "fixed".into(),
+            workers: vec![AgentConfig::codex_default()],
+            backend: "herdr".into(),
+        }
+    }
+}
+
+impl Execution {
+    pub fn is_default(&self) -> bool {
+        self.orchestrator.is_codex_default()
+            && self.lead.is_codex_default()
+            && self.max_leads == 1
+            && self.max_workers_per_lead == 1
+            && self.mode == "fixed"
+            && (self.backend.is_empty() || self.backend == "herdr")
+            && self.workers.len() == 1
+            && self.workers[0].is_codex_default()
+    }
+
+    pub fn summary_label(&self) -> Option<String> {
+        if self.is_default() {
+            return None;
+        }
+        let mode = match self.mode.as_str() {
+            "priority" => "우선순위",
+            "usage" => "잔여량 우선",
+            _ => "고정",
+        };
+        let agents: Vec<&str> = self
+            .workers
+            .iter()
+            .map(|w| agent_display(&w.agent))
+            .collect();
+        let mut label = mode.to_owned();
+        if !agents.is_empty() {
+            label.push_str(&format!(" · {}", agents.join(" / ")));
+        }
+        if !self.lead.is_codex_default() || self.max_leads != 1 || self.max_workers_per_lead != 1 {
+            label.push_str(&format!(
+                " · 리드 {} 최대 {} · 리드당 워커 최대 {}",
+                agent_display(&self.lead.agent),
+                self.max_leads,
+                self.max_workers_per_lead
+            ));
+        }
+        Some(label)
+    }
+}
+
+pub fn agent_display(agent: &str) -> &str {
+    match agent {
+        "codex" => "Codex",
+        "gemini" => "Gemini",
+        other => other,
+    }
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsResponse {
+    #[serde(default)]
+    pub agents: Vec<AgentCatalog>,
+}
+
+impl AgentsResponse {
+    pub fn find(&self, agent: &str) -> Option<&AgentCatalog> {
+        self.agents.iter().find(|item| item.agent == agent)
+    }
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCatalog {
+    pub agent: String,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub models: Vec<CatalogModel>,
+    #[serde(default)]
+    pub remaining: Option<u8>,
+    #[serde(default)]
+    pub reset_at: Option<i64>,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogModel {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+}
+
+pub const MAX_WORKERS: usize = 8;
+pub const FALLBACK_GEMINI_MODEL: &str = "gemini-4-neon-high";
+
+pub fn is_gemini_model_id(id: &str) -> bool {
+    id.trim().to_ascii_lowercase().starts_with("gemini")
+}
+
+pub fn default_gemini_model(catalog: Option<&AgentCatalog>) -> String {
+    if let Some(cat) = catalog {
+        let gemini_models = cat.models.iter().filter(|m| is_gemini_model_id(&m.id));
+        if let Some(exact) = gemini_models
+            .clone()
+            .find(|m| m.id.eq_ignore_ascii_case(FALLBACK_GEMINI_MODEL))
+        {
+            return exact.id.clone();
+        }
+        if let Some(neon_high) = gemini_models.clone().find(|m| {
+            let id = m.id.to_ascii_lowercase();
+            let name = m.name.to_ascii_lowercase();
+            (id.contains("neon") && id.contains("high"))
+                || (name.contains("neon") && name.contains("high"))
+        }) {
+            return neon_high.id.clone();
+        }
+    }
+    FALLBACK_GEMINI_MODEL.to_owned()
+}
+
 #[derive(Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Project {
@@ -11,6 +184,8 @@ pub struct Project {
     pub origin: String,
     pub thread_name: String,
     pub thread_id: String,
+    #[serde(default)]
+    pub execution: Option<Execution>,
 }
 
 impl Project {
@@ -250,12 +425,14 @@ impl Status {
 }
 
 #[derive(Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskEvent {
     pub id: String,
     pub status: Status,
     pub message: String,
     pub at: u64,
+    #[serde(default)]
+    pub report_hash: Option<String>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -274,6 +451,48 @@ pub struct Check {
 }
 
 #[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskWorker {
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub checks: Vec<Check>,
+}
+
+impl TaskWorker {
+    pub fn has_content(&self) -> bool {
+        !self.agent.is_empty()
+            || !self.model.is_empty()
+            || !self.reason.is_empty()
+            || !self.summary.is_empty()
+            || !self.checks.is_empty()
+    }
+
+    pub fn label(&self) -> Option<String> {
+        let agent = self.agent.trim();
+        let model = self.model.trim();
+        if agent.is_empty() && model.is_empty() {
+            return None;
+        }
+        if agent.is_empty() {
+            return Some(model.to_owned());
+        }
+        let name = agent_display(agent);
+        if model.is_empty() {
+            Some(name.to_owned())
+        } else {
+            Some(format!("{name} · {model}"))
+        }
+    }
+}
+
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Annotation {
     pub id: String,
@@ -286,6 +505,12 @@ pub struct Annotation {
     pub files: Vec<String>,
     pub checks: Vec<Check>,
     pub terminal_id: Option<String>,
+    #[serde(default)]
+    pub worker: Option<TaskWorker>,
+    #[serde(default)]
+    pub workflow_version: Option<u32>,
+    #[serde(default)]
+    pub round: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -507,5 +732,115 @@ mod tests {
         ] {
             assert!(!local_origin(origin));
         }
+    }
+
+    #[test]
+    fn preserves_legacy_projects_and_parses_execution_and_task_worker() {
+        let legacy: Project = serde_json::from_value(json!({
+            "id": "p1",
+            "name": "기존 프로젝트",
+            "root": "/repo",
+            "origin": "http://localhost:4312",
+            "threadName": "대화",
+            "threadId": "00000000-0000-4000-8000-000000000001"
+        }))
+        .unwrap();
+        assert!(legacy.execution.is_none());
+
+        let configured: Project = serde_json::from_value(json!({
+            "id": "p2",
+            "name": "신규 프로젝트",
+            "root": "/repo",
+            "origin": "http://localhost:4312",
+            "threadName": "대화",
+            "threadId": "00000000-0000-4000-8000-000000000001",
+            "execution": {
+                "orchestrator": {"agent": "codex", "model": "", "effort": ""},
+                "mode": "usage",
+                "workers": [
+                    {"agent": "codex", "model": "gpt-5.4", "effort": "high"},
+                    {"agent": "gemini", "model": "gemini-4-neon-high", "effort": ""}
+                ],
+                "backend": "herdr"
+            }
+        }))
+        .unwrap();
+        let exec = configured.execution.as_ref().unwrap();
+        assert_eq!(exec.lead, AgentConfig::codex_default());
+        assert_eq!((exec.max_leads, exec.max_workers_per_lead), (1, 1));
+        assert!(!exec.is_default());
+        assert_eq!(
+            exec.summary_label().as_deref(),
+            Some("잔여량 우선 · Codex / Gemini")
+        );
+
+        let agents: AgentsResponse = serde_json::from_value(json!({
+            "agents": [
+                {
+                    "agent": "codex",
+                    "available": true,
+                    "models": [{"id": "gpt-5.4", "name": "GPT-5.4", "efforts": ["low", "medium", "high"]}],
+                    "remaining": 35,
+                    "resetAt": 1_800_000_000
+                },
+                {
+                    "agent": "gemini",
+                    "available": true,
+                    "models": [
+                        {"id": "gemini-3-flash", "name": "Gemini Flash", "efforts": []},
+                        {"id": "gemini-4-neon-high", "name": "Gemini Neon (High)", "efforts": []}
+                    ],
+                    "remaining": null,
+                    "resetAt": null
+                }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            default_gemini_model(agents.find("gemini")),
+            "gemini-4-neon-high"
+        );
+        assert_eq!(default_gemini_model(None), "gemini-4-neon-high");
+        let polluted = AgentCatalog {
+            agent: "gemini".into(),
+            available: true,
+            models: vec![CatalogModel {
+                id: "claude-4-neon-high".into(),
+                name: "Claude Neon High".into(),
+                efforts: vec![],
+            }],
+            remaining: None,
+            reset_at: None,
+        };
+        assert_eq!(default_gemini_model(Some(&polluted)), "gemini-4-neon-high");
+
+        let task: Annotation = serde_json::from_value(json!({
+            "projectId": "p2",
+            "id": "t1",
+            "body": "색상 변경",
+            "createdAt": 100,
+            "events": [{"id": "e1", "status": "in_progress", "message": "시작", "at": 101, "reportHash": "abc"}],
+            "status": "review_required",
+            "files": ["src/App.tsx"],
+            "checks": [{"name": "build", "status": "passed"}],
+            "terminalId": "ai-1",
+            "workflowVersion": 2,
+            "round": 1,
+            "worker": {
+                "agent": "gemini",
+                "model": "gemini-4-neon-high",
+                "reason": "잔여량 우선 선택",
+                "summary": "버튼 색상을 수정했습니다.",
+                "checks": [{"name": "typecheck", "status": "passed"}]
+            },
+            "target": selected()["target"]
+        }))
+        .unwrap();
+        let worker = task.worker.as_ref().unwrap();
+        assert_eq!(
+            worker.label().as_deref(),
+            Some("Gemini · gemini-4-neon-high")
+        );
+        assert!(worker.has_content());
     }
 }

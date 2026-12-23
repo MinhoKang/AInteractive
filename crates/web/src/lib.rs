@@ -3,11 +3,12 @@ mod dashboard;
 mod dom;
 mod model;
 mod panel;
+mod scheduler;
 mod workspace;
 
-use dashboard::Dashboard;
+use dashboard::{Dashboard, settings};
 use dom::*;
-use model::{Project, local_origin};
+use model::{AgentCatalog, AgentsResponse, Project, local_origin};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -15,16 +16,34 @@ use web_sys::{Element, Event, EventSource, HtmlSelectElement, KeyboardEvent, Mou
 use workspace::Workspace;
 
 #[derive(Default)]
+pub struct AgentsState {
+    pub requested: bool,
+    pub loading: bool,
+    pub failed: bool,
+    pub data: Option<AgentsResponse>,
+}
+
+impl AgentsState {
+    pub fn agent(&self, name: &str) -> Option<&AgentCatalog> {
+        self.data.as_ref().and_then(|d| d.find(name))
+    }
+}
+
+#[derive(Default)]
 struct App {
     projects: Vec<Project>,
     loaded: bool,
     home: Dashboard,
+    agents: AgentsState,
     workspace: Option<Workspace>,
     generation: u64,
     comments_request: u64,
     refreshing: bool,
     pending: bool,
     checking: bool,
+    polling: bool,
+    saving_limits: bool,
+    limits_revision: u64,
     project_error: String,
     health_error: String,
     events: Option<EventSource>,
@@ -93,6 +112,37 @@ impl App {
                 }
                 app.health_error = result.err().unwrap_or_default();
                 app.error();
+            });
+        });
+    }
+
+    fn ensure_agents(&mut self) {
+        if !self.agents.requested {
+            self.fetch_agents();
+        }
+    }
+
+    fn fetch_agents(&mut self) {
+        if self.agents.loading {
+            return;
+        }
+        self.agents.requested = true;
+        self.agents.loading = true;
+        self.home.render_execution(&self.agents);
+        spawn_local(async {
+            let result = api::get_once::<AgentsResponse>("/agents").await;
+            with_app(|app| {
+                app.agents.loading = false;
+                match result {
+                    Ok(data) => {
+                        app.agents.data = Some(data);
+                        app.agents.failed = false;
+                    }
+                    Err(_) => {
+                        app.agents.failed = true;
+                    }
+                }
+                app.home.sync_catalog(&app.agents);
             });
         });
     }
@@ -235,6 +285,8 @@ impl App {
                     self.generation += 1;
                     self.home = Dashboard::default();
                     q("#page").set_inner_html(include_str!("dashboard.html"));
+                    self.home.mount_execution(&self.agents);
+                    self.ensure_agents();
                 }
                 self.home.list(&self.projects);
             } else {
@@ -244,6 +296,7 @@ impl App {
                 );
             }
         }
+        self.mount_scheduler();
         self.fetch_comments();
     }
 
@@ -273,8 +326,50 @@ impl App {
             .unwrap_or_default();
         match btn.get_attribute("data-action").unwrap().as_str() {
             "refresh" => self.refresh(),
-            "reset" => self.home.edit(None),
-            "edit" => self.home.edit(self.projects.iter().find(|p| p.id == id)),
+            "refresh-agents" => self.fetch_agents(),
+            "settings" => {
+                if let Some(w) = &self.workspace {
+                    self.home.open_settings(&w.project, &self.agents);
+                    self.ensure_agents();
+                }
+            }
+            "close-settings" => settings().close(),
+            "exec-mode" => {
+                if let Some(mode) = btn.get_attribute("data-mode") {
+                    self.home.set_mode(&mode, &self.agents);
+                }
+            }
+            "fixed-agent" => {
+                if let Some(agent) = btn.get_attribute("data-agent") {
+                    self.home.set_fixed_agent(&agent, &self.agents);
+                }
+            }
+            "add-worker" => {
+                if let Some(agent) = btn.get_attribute("data-agent") {
+                    self.home.add_worker(&agent, &self.agents);
+                }
+            }
+            "move-worker" => {
+                if let Some(idx) = btn
+                    .get_attribute("data-idx")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    let up = btn.get_attribute("data-dir").as_deref() == Some("up");
+                    self.home.move_worker(idx, up, &self.agents);
+                }
+            }
+            "remove-worker" => {
+                if let Some(idx) = btn
+                    .get_attribute("data-idx")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    self.home.remove_worker(idx, &self.agents);
+                }
+            }
+            "reset" => self.home.edit(None, &self.agents),
+            "edit" => self
+                .home
+                .edit(self.projects.iter().find(|p| p.id == id), &self.agents),
             action => {
                 if let Some(w) = &mut self.workspace {
                     w.click(action, &id, self.generation);
@@ -284,7 +379,12 @@ impl App {
     }
 
     fn submit(&mut self, form: &str) {
-        if let Some(w) = &mut self.workspace {
+        if form == "scheduler-form" {
+            self.save_limits();
+        } else if matches!(form, "register" | "project-settings") {
+            self.home
+                .submit(&self.projects, &self.agents, self.generation);
+        } else if let Some(w) = &mut self.workspace {
             match form {
                 "dimensions" => w.dimensions(),
                 "address" => {
@@ -293,8 +393,6 @@ impl App {
                 "compose" => w.compose(self.generation),
                 _ => {}
             }
-        } else if form == "register" {
-            self.home.submit(&self.projects, self.generation);
         }
     }
 
@@ -303,6 +401,12 @@ impl App {
             return;
         }
         let Some(w) = &mut self.workspace else { return };
+        if settings().open() {
+            if self.home.busy && event.key() == "Escape" {
+                event.prevent_default();
+            }
+            return;
+        }
         if event.key() == "Escape" {
             w.cancel();
         }
@@ -380,6 +484,13 @@ pub fn start() {
             with_workspace(|w| w.compose_button());
         }
     });
+    listen(&win, "change", |e| {
+        if let Some(el) = e.target().and_then(|t| t.dyn_into::<Element>().ok())
+            && el.closest("#exec-setup").ok().flatten().is_some()
+        {
+            with_app(|app| app.home.on_change(&el, &app.agents));
+        }
+    });
     listen(&q("header select"), "change", |e| {
         let id = e
             .target()
@@ -415,6 +526,10 @@ pub fn start() {
     )
     .unwrap();
     timer.forget();
+    let poll = Closure::<dyn Fn()>::new(|| with_app(App::poll_scheduler));
+    win.set_interval_with_callback_and_timeout_and_arguments_0(poll.as_ref().unchecked_ref(), 3000)
+        .unwrap();
+    poll.forget();
     with_app(App::refresh);
     connect();
 }

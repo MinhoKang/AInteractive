@@ -1,0 +1,30 @@
+<style>
+  #scheduler { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fffefa; font-size: 12px; }
+  #scheduler summary { color: var(--green); cursor: pointer; font-weight: 650; }
+  #scheduler fieldset { margin-top: 6px; flex-wrap: wrap; }
+  #scheduler select { margin: 0 0 0 4px; background: white; border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
+  #scheduler button { font-size: 12px; padding: 5px 8px; }
+  #scheduler-active { list-style: none; margin: 6px 0; max-height: 28dvh; overflow: auto; }
+  #scheduler-active li { border-top: 1px solid var(--line); padding: 6px 0; }
+  #scheduler-active strong { color: var(--green); }
+  #scheduler-active small { font-size: 11px; }
+  #scheduler-queue { max-height: 96px; overflow: auto; white-space: pre-line; }
+  #scheduler-resource, #scheduler-queue { color: var(--muted); }
+  #scheduler-error, #scheduler-queue:not(:empty), #scheduler-resource[data-waiting] { color: #924221; }
+</style>
+<strong id="scheduler-status">전체 실행 현황을 불러오는 중…</strong>
+<div id="scheduler-resource"></div>
+<ul id="scheduler-active" aria-label="실행 중인 작업" tabindex="0" hidden></ul>
+<div id="scheduler-queue"></div>
+<p id="scheduler-error" hidden></p>
+<details>
+  <summary>전체 동시 실행 한도</summary>
+  <form id="scheduler-form">
+    <fieldset class="row" disabled>
+      <label>전체 리드<select name="globalMaxLeads"></select></label>
+      <label>전체 워커<select name="globalMaxWorkers"></select></label>
+      <button>전체 한도 저장</button>
+    </fieldset>
+    <div id="scheduler-result" role="status"></div>
+  </form>
+</details>

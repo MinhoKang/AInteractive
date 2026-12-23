@@ -15,11 +15,13 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ainteractive } from "../packages/vite-plugin/index.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const binary = join(repo, "target/debug/ai-server");
+const captureSettings = process.env.AINTERACTIVE_CAPTURE_SETTINGS;
 const webPort = Number(process.env.AINTERACTIVE_WEB_PORT ?? 4710);
 const apiPort = Number(process.env.AINTERACTIVE_PORT ?? 4711);
 const web = "http://localhost:" + webPort;
@@ -37,6 +39,8 @@ for (const port of ports) {
 }
 for (const file of [
   binary,
+  join(repo, "target/debug/ai"),
+  join(repo, "target/debug/ai-worker"),
   ...["web", "inspector"].flatMap((name) => [
     join(repo, "public/pkg", name + ".js"),
     join(repo, "public/pkg", name + "_bg.wasm"),
@@ -129,16 +133,13 @@ function startServer() {
   const bin = join(home, "bin");
   mkdirSync(bin, { mode: 0o700 });
   const fake = new URL("./fixtures/rust-codex.mjs", import.meta.url);
-  writeFileSync(
-    join(bin, "codex"),
-    "#!" +
-      process.execPath +
-      "\nimport(" +
-      JSON.stringify(fake.href) +
-      ").catch(() => process.exit(1));\n",
-    { mode: 0o700 },
-  );
-  symlinkSync("/usr/bin/true", join(bin, "hc"));
+  for (const tool of ["codex", "hc"]) {
+    writeFileSync(
+      join(bin, tool),
+      `#!${process.execPath}\nimport(${JSON.stringify(fake.href)}).catch(() => process.exit(1));\n`,
+      { mode: 0o700 },
+    );
+  }
   // macOS script는 소켓을 표준 입력으로 받으면 제어 터미널을 만들지 못한다.
   const terminal = spawn("/usr/bin/script", ["-q", "/dev/null", binary], {
     cwd: repo,
@@ -148,6 +149,7 @@ function startServer() {
       HOME: home,
       TMPDIR: home,
       AINTERACTIVE_HOME: home,
+      AINTERACTIVE_TEST_RESOURCES: "ready",
       AINTERACTIVE_PORT: String(apiPort),
       AINTERACTIVE_WEB_PORT: String(webPort),
       RAYON_NUM_THREADS: "1",
@@ -179,6 +181,40 @@ function startServer() {
 
 const button = (scope, name) =>
   scope.getByRole("button", { name, exact: true });
+
+async function assertSettingsLayout(settings, needsApproval = false) {
+  const layout = await settings.evaluate((dialog, approval) => {
+    const fields = dialog.querySelector(".exec-scroll");
+    const controls = [
+      dialog.querySelector("[data-action=close-settings]"),
+      dialog.querySelector(".primary"),
+    ];
+    if (approval) controls.push(dialog.querySelector("#approval input"));
+    const box = dialog.getBoundingClientRect();
+    const visible = () => controls.every((control) => {
+      const r = control.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 &&
+        r.left >= Math.max(0, box.left) && r.right <= Math.min(innerWidth, box.right) &&
+        r.top >= Math.max(0, box.top) && r.bottom <= Math.min(innerHeight, box.bottom) &&
+        control.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    });
+    const start = fields.scrollTop;
+    fields.scrollTop = 0;
+    const atTop = visible();
+    fields.scrollTop = fields.scrollHeight;
+    const atBottom = visible();
+    const scrollable = fields.scrollTop > 0;
+    fields.scrollTop = start;
+    return {
+      atTop, atBottom,
+      mobileScroll: innerWidth > 600 || scrollable,
+      noOverflow: dialog.scrollHeight <= dialog.clientHeight + 1 &&
+        [dialog, fields].every((el) => el.scrollWidth <= el.clientWidth + 1),
+    };
+  }, needsApproval);
+  assert.deepEqual(layout, { atTop: true, atBottom: true, mobileScroll: true, noOverflow: true });
+}
+
 async function smoke() {
   cpSync(join(repo, "tsconfig.base.json"), join(home, "tsconfig.base.json"));
   for (const project of projects)
@@ -206,6 +242,21 @@ async function smoke() {
     )
     .toBe(true);
 
+  const agentsRes = await fetch(web + "/api/agents", {
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  });
+  assert(agentsRes.ok, "에이전트 목록 조회 실패 " + agentsRes.status);
+  const agentsBody = await agentsRes.json();
+  assert(Array.isArray(agentsBody.agents));
+  for (const entry of agentsBody.agents) {
+    assert.equal(
+      entry.available,
+      false,
+      "격리 환경에서 실제 에이전트에 연결되면 안 됩니다.",
+    );
+  }
+
   const browser = await chromium.launch({
     args: ["--single-process", "--disable-gpu", "--num-raster-threads=1"],
     env: { HOME: home, TMPDIR: home, PATH: "/usr/bin:/bin" },
@@ -216,13 +267,141 @@ async function smoke() {
     serviceWorkers: "block",
   });
   page.setDefaultTimeout(12000);
+  const reviewDir =
+    process.env.AINTERACTIVE_REVIEW_DIR ??
+    (captureSettings
+      ? mkdtempSync("/private/tmp/ainteractive-settings-")
+      : join(realpathSync(tmpdir()), "ainteractive-rust-e2e-review"));
+  mkdirSync(reviewDir, { recursive: true, mode: 0o700 });
+  const reviewShots = [];
+  const saveReviewShot = async (name, options = {}) => {
+    const file = join(reviewDir, name);
+    await page.screenshot({
+      path: file,
+      animations: "disabled",
+      ...options,
+    });
+    reviewShots.push(file);
+  };
+
+  const catalogBase = {
+    codexModels: [
+      { id: "gpt-5.4", name: "GPT-5.4", efforts: ["low", "medium", "high"] },
+      {
+        id: "gpt-5.3-codex",
+        name: "GPT-5.3 Codex",
+        efforts: ["low", "medium", "high", "xhigh"],
+      },
+    ],
+    geminiModels: [
+      {
+        id: "gemini-4-neon-medium",
+        name: "Gemini Neon (Medium)",
+        efforts: [],
+      },
+      { id: "gemini-4-neon-high", name: "Gemini Neon (High)", efforts: [] },
+    ],
+  };
+  const makeCatalog = (codexRemaining, geminiRemaining) => ({
+    agents: [
+      {
+        agent: "codex",
+        available: true,
+        models: catalogBase.codexModels,
+        remaining: codexRemaining,
+        resetAt: 1798588800,
+      },
+      {
+        agent: "gemini",
+        available: true,
+        models: catalogBase.geminiModels,
+        remaining: geminiRemaining,
+        resetAt: 1798675200,
+      },
+    ],
+  });
+  const catalogSnapshots = [makeCatalog(40, 85), makeCatalog(25, 75)];
+  let agentCatalogCalls = 0;
+  let waitingProject;
+  let captureProject;
   const allowed = new Set([web, ...projects.map((p) => p.origin)]);
-  await page.route("**/*", (route) =>
-    allowed.has(new URL(route.request().url()).origin)
-      ? route.continue()
-      : route.abort(),
-  );
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (captureProject && url.origin === web && route.request().method() === "GET") {
+      if (url.pathname === "/api/projects") return route.fulfill({ json: [captureProject] });
+      if (url.pathname === "/api/projects/" + captureProject.id + "/annotations")
+        return route.fulfill({ json: [] });
+    }
+    if (waitingProject && url.origin === web && url.pathname === "/api/scheduler" &&
+        route.request().method() === "GET") {
+      return route.fulfill({ json: {
+        maxLeads: 4, maxWorkers: 5, activeLeads: 1, activeWorkers: 2,
+        active: [
+          { projectId: waitingProject, annotationId: "abcd1234", jobId: "lead-001",
+            role: "lead", agent: "codex", model: "", effort: "", status: "워커 결과 대기" },
+          { projectId: waitingProject, annotationId: "abcd1234", jobId: "work-001",
+            role: "worker", agent: "codex", model: "gpt-5.4", effort: "high", status: "수정 중" },
+          { projectId: waitingProject, annotationId: "abcd1234", jobId: "work-002",
+            role: "worker", agent: "", model: "", effort: "", status: "선택 중" },
+        ],
+        resource: { ready: false, reason: "메모리 부족", cpuPercent: 88,
+          availableMb: 540, pressure: "높음", swapMb: null, swapDeltaMb: null },
+        queue: [
+          { projectId: waitingProject, annotationId: "abcd1234", role: "worker",
+            reason: "전체 워커 한도 대기" },
+          { projectId: waitingProject, annotationId: "efgh1234", role: "supervisor",
+            reason: "기존 대화에 알림 전달 대기" },
+        ],
+      } });
+    }
+    if (url.origin === web && url.pathname === "/api/agents") {
+      const snapshot =
+        catalogSnapshots[
+          Math.min(agentCatalogCalls, catalogSnapshots.length - 1)
+        ];
+      agentCatalogCalls++;
+      return route.fulfill({
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        },
+        body: JSON.stringify(snapshot),
+      });
+    }
+    return allowed.has(url.origin) ? route.continue() : route.abort();
+  });
+  if (captureSettings) {
+    const { name, root, origin } = projects[0];
+    captureProject = { id: randomUUID(), name, root, origin, threadId: randomUUID(), threadName: name + " 검토" };
+    await page.goto(web + "/projects/" + captureProject.id);
+    await expect(page.locator("#address [role=status]")).toHaveText("연결됨");
+    await button(page, "프로젝트 설정").click();
+    const settings = page.getByRole("dialog", { name: "프로젝트 설정" });
+    await expect(settings.locator("#agent-status")).toContainText("잔여 40%");
+    await expect(settings.locator('select[name="leadAgent"]')).toHaveValue("codex");
+    await assertSettingsLayout(settings);
+    await saveReviewShot("settings-desktop.png");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(settings).toBeVisible();
+    await assertSettingsLayout(settings);
+    await saveReviewShot("settings-mobile.png");
+    console.log("프로젝트 설정 캡처", reviewShots.join(", "));
+    if (captureSettings === "only") return;
+    await page.setViewportSize({ width: 1440, height: 960 });
+    captureProject = undefined;
+    agentCatalogCalls = 0;
+  }
   await page.goto(web);
+  // 신규 실행 설정 UI: 콜드 스타트 카탈로그 표시 및 수동 새로고침 갱신 검증
+  const agentStatus = page.locator("#agent-status");
+  await expect(agentStatus).toContainText("잔여 40%");
+  await expect(agentStatus).toContainText("잔여 85%");
+  assert.equal(agentCatalogCalls, 1);
+  await page.locator("#refresh-agents").click();
+  await expect(agentStatus).toContainText("잔여 25%");
+  await expect(agentStatus).toContainText("잔여 75%");
+  assert.equal(agentCatalogCalls, 2);
   const switcher = page.getByLabel("프로젝트 전환");
   const frame = page.frameLocator("iframe");
   const dialog = frame.getByRole("dialog", { name: "메시지 전달" });
@@ -230,6 +409,22 @@ async function smoke() {
   const card = page.getByRole("article");
   const get = (path) =>
     page.evaluate(async (path) => (await fetch(path)).json(), path);
+  const field = (name) => page.locator(`select[name="${name}"]`);
+  const scheduler = page.locator("#scheduler");
+  await expect(scheduler).toContainText("전체 리드 0/2 · 워커 0/3");
+  await scheduler.locator("summary").click();
+  await field("globalMaxLeads").selectOption("4");
+  await field("globalMaxWorkers").selectOption("5");
+  await button(scheduler, "전체 한도 저장").click();
+  await expect(scheduler).toContainText("전체 리드 0/4 · 워커 0/5");
+  await expect.poll(() => get("/api/scheduler")).toMatchObject({
+    maxLeads: 4, maxWorkers: 5, resource: { ready: true },
+  });
+  const defaultLead = { agent: "codex", model: "", effort: "" };
+  const waitForNotice = (id) => expect.poll(
+    () => existsSync(join(home, id + ".notice")),
+    { timeout: 30000, message: "감독 대화의 비동기 상태 조회" },
+  ).toBe(true);
   let posts = 0;
   page.on("request", (r) => {
     if (r.method() === "POST" && r.url().endsWith("/annotations")) posts++;
@@ -240,11 +435,112 @@ async function smoke() {
     const register = button(page, "프로젝트 등록");
     const approval = page.getByLabel("프로젝트 승인 코드");
     await expect(approval).toBeHidden();
+    await expect(field("leadAgent")).toHaveValue("codex");
+    await expect(field("leadModel")).toHaveValue("");
+    await expect(field("leadEffort")).toHaveValue("");
+    await expect(field("maxLeads")).toHaveValue("1");
+    await expect(field("maxWorkersPerLead")).toHaveValue("1");
     await page.getByLabel("프로젝트 이름").fill(p.name);
     await page.getByLabel("개발 서버 주소").fill(p.origin);
     await page.getByLabel("로컬 저장소 경로").fill(p.root);
     await page.getByLabel("Codex 대화 제목").fill(p.threadName);
     await page.getByLabel("Codex 대화 ID").fill(p.threadId);
+    if (index === 0) {
+      // 독립 오케스트레이터 + 동적 워커 추가·중복 경고·삭제·순서 변경(Gemini Neon High vs Codex), 모바일 레이아웃 검증
+      const orchModel = page.locator('select[name="orchModel"]');
+      const orchEffort = page.locator('select[name="orchEffort"]');
+      const usageMode = page.locator(
+        '[data-action="exec-mode"][data-mode="usage"]',
+      );
+      const workerCards = page.locator("#worker-list .exec-card");
+      const workerSelect = (idx, field) =>
+        page.locator(
+          `select[data-worker-field="${field}"][data-idx="${idx}"]`,
+        );
+      const addGemini = page.locator(
+        'button[data-action="add-worker"][data-agent="gemini"]',
+      );
+
+      await orchModel.selectOption("gpt-5.3-codex");
+      await expect(orchEffort.locator('option[value="xhigh"]')).toHaveCount(1);
+      await orchEffort.selectOption("xhigh");
+      await usageMode.click();
+      await expect(usageMode).toHaveAttribute("aria-pressed", "true");
+      await expect(page.locator("#fixed-picker")).toBeHidden();
+      await expect(page.locator("#worker-add")).toBeVisible();
+      await expect(page.locator("#worker-count")).toHaveText("1 / 8");
+      await expect(workerCards).toHaveCount(1);
+      await expect(workerCards.nth(0)).toContainText("1순위");
+      await expect(workerCards.nth(0)).toContainText("Codex");
+      await expect(
+        page.locator('button[data-action="remove-worker"][data-idx="0"]'),
+      ).toBeDisabled();
+
+      await workerSelect(0, "model").selectOption("gpt-5.4");
+      await workerSelect(0, "effort").selectOption("medium");
+      await addGemini.click();
+      await expect(page.locator("#worker-count")).toHaveText("2 / 8");
+      await expect(workerCards).toHaveCount(2);
+      await expect(workerCards.nth(1)).toContainText("2순위");
+      await expect(workerCards.nth(1)).toContainText("Gemini");
+      await expect(workerSelect(1, "model")).toHaveValue("gemini-4-neon-high");
+
+      // 중복 워커 추가 시 경고 표시 및 삭제 후 해제 검증
+      await addGemini.click();
+      await expect(page.locator("#worker-count")).toHaveText("3 / 8");
+      await expect(page.locator("#worker-dup")).toBeVisible();
+      await page
+        .locator('button[data-action="remove-worker"][data-idx="2"]')
+        .click();
+      await expect(page.locator("#worker-count")).toHaveText("2 / 8");
+      await expect(page.locator("#worker-dup")).toBeHidden();
+
+      // 순서 변경(Gemini를 1순위로 이동) 검증
+      await page
+        .locator(
+          'button[data-action="move-worker"][data-idx="1"][data-dir="up"]',
+        )
+        .click();
+      await expect(workerCards.nth(0)).toContainText("1순위");
+      await expect(workerCards.nth(0)).toContainText("Gemini");
+      await expect(workerSelect(0, "model")).toHaveValue("gemini-4-neon-high");
+      await expect(workerCards.nth(1)).toContainText("2순위");
+      await expect(workerCards.nth(1)).toContainText("Codex");
+      await expect(workerSelect(1, "model")).toHaveValue("gpt-5.4");
+      await expect(workerSelect(1, "effort")).toHaveValue("medium");
+      await saveReviewShot("config-desktop.png", { fullPage: true });
+
+      // 모바일(390x844)에서 실행 설정 폼이 가로 넘침 없이 1열로 정리되는지 확인한다.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.locator("#exec-setup")).toBeVisible();
+      const mobileLayout = await page.evaluate(() => {
+        const status = document.querySelector("#agent-status");
+        const orchGrid = document.querySelector("#exec-setup .exec-grid");
+        const chips = [
+          ...document.querySelectorAll("#agent-status .exec-chip"),
+        ].map((el) => el.getBoundingClientRect());
+        return {
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+          statusCols: getComputedStyle(status)
+            .gridTemplateColumns.trim()
+            .split(/\s+/).length,
+          orchCols: getComputedStyle(orchGrid)
+            .gridTemplateColumns.trim()
+            .split(/\s+/).length,
+          stackedChips:
+            chips.length === 2 && chips[1].top >= chips[0].bottom - 1,
+        };
+      });
+      assert(
+        mobileLayout.overflow <= 1,
+        "모바일 폼 가로 넘침: " + mobileLayout.overflow,
+      );
+      assert.equal(mobileLayout.statusCols, 1, "모바일 상태 칩 1열 레이아웃");
+      assert.equal(mobileLayout.orchCols, 1, "모바일 모델/강도 1열 레이아웃");
+      assert.equal(mobileLayout.stackedChips, true, "모바일 상태 칩 세로 배치");
+      await saveReviewShot("config-mobile.png", { fullPage: true });
+      await page.setViewportSize({ width: 1440, height: 960 });
+    }
     await register.click();
     await expect(approval).toBeVisible();
     await expect(approval).toHaveAttribute("type", "password");
@@ -254,9 +550,96 @@ async function smoke() {
     await expect(page.getByText("첫 댓글을 남겨보세요")).toBeVisible();
     p.id = await switcher.inputValue();
     assert.match(p.id, /^[0-9a-f-]{36}$/);
-    writeFileSync(join(home, "expected.json"), JSON.stringify(p), {
-      mode: 0o600,
-    });
+    if (index === 0) {
+      const saved = (await get("/api/projects")).find(
+        (item) => item.id === p.id,
+      );
+      assert.deepEqual(saved.execution, {
+        orchestrator: {
+          agent: "codex",
+          model: "gpt-5.3-codex",
+          effort: "xhigh",
+        },
+        lead: defaultLead,
+        maxLeads: 1,
+        maxWorkersPerLead: 1,
+        mode: "usage",
+        workers: [
+          { agent: "gemini", model: "gemini-4-neon-high", effort: "" },
+          { agent: "codex", model: "gpt-5.4", effort: "medium" },
+        ],
+        backend: "herdr",
+      });
+      // 프로젝트 수정 화면으로 다시 열어 저장된 실행 설정이 그대로 복원되는지 검증한다.
+      waitingProject = p.id;
+      await switcher.selectOption({ label: "모든 프로젝트" });
+      await expect(page.locator("#list")).toContainText(
+        "잔여량 우선 · Gemini / Codex",
+      );
+      await expect(scheduler.locator("#scheduler-active li")).toHaveCount(3);
+      await expect(scheduler).toContainText(p.name + " · 워커 · 수정 중");
+      waitingProject = undefined;
+      await page
+        .locator(`button[data-action="edit"][data-id="${p.id}"]`)
+        .click();
+      await expect(page.locator(".paper h2")).toHaveText("프로젝트 수정");
+      await expect(page.locator('select[name="orchModel"]')).toHaveValue(
+        "gpt-5.3-codex",
+      );
+      await expect(page.locator('select[name="orchEffort"]')).toHaveValue(
+        "xhigh",
+      );
+      await expect(
+        page.locator('[data-action="exec-mode"][data-mode="usage"]'),
+      ).toHaveAttribute("aria-pressed", "true");
+      await expect(page.locator("#worker-count")).toHaveText("2 / 8");
+      await expect(page.locator("#worker-dup")).toBeHidden();
+      const editCards = page.locator("#worker-list .exec-card");
+      await expect(editCards).toHaveCount(2);
+      await expect(editCards.nth(0)).toContainText("1순위");
+      await expect(editCards.nth(0)).toContainText("Gemini");
+      await expect(
+        page.locator('select[data-worker-field="model"][data-idx="0"]'),
+      ).toHaveValue("gemini-4-neon-high");
+      await expect(editCards.nth(1)).toContainText("2순위");
+      await expect(editCards.nth(1)).toContainText("Codex");
+      await expect(
+        page.locator('select[data-worker-field="model"][data-idx="1"]'),
+      ).toHaveValue("gpt-5.4");
+      await expect(
+        page.locator('select[data-worker-field="effort"][data-idx="1"]'),
+      ).toHaveValue("medium");
+
+      // 댓글 모의 전달(codex queue) 테스트를 위해 오케스트레이터만 세션 기본값으로 복원하고 usage+Gemini/Codex 워커는 유지한다.
+      await page.locator('select[name="orchModel"]').selectOption("");
+      await page.locator('select[name="orchEffort"]').selectOption("");
+      const saveEdit = button(page, "수정 저장");
+      await saveEdit.click();
+      await expect(approval).toBeVisible();
+      await approve(approval);
+      await saveEdit.click();
+      await expect(page.getByText("첫 댓글을 남겨보세요")).toBeVisible();
+      const restored = (await get("/api/projects")).find(
+        (item) => item.id === p.id,
+      );
+      assert.deepEqual(restored.execution, {
+        orchestrator: { agent: "codex", model: "", effort: "" },
+        lead: defaultLead,
+        maxLeads: 1,
+        maxWorkersPerLead: 1,
+        mode: "usage",
+        workers: [
+          { agent: "gemini", model: "gemini-4-neon-high", effort: "" },
+          { agent: "codex", model: "gpt-5.4", effort: "medium" },
+        ],
+        backend: "herdr",
+      });
+    } else {
+      const legacyDefault = (await get("/api/projects")).find(
+        (item) => item.id === p.id,
+      );
+      assert.equal(legacyDefault.execution, undefined);
+    }
     const path = "/api/projects/" + p.id + "/annotations";
     await button(frame, "데모 로그인").click();
     await button(frame, "메시지 전달").click();
@@ -287,6 +670,92 @@ async function smoke() {
     }, web);
     await send.click({ force: true });
     await page.getByLabel("댓글 내용").fill(p.body);
+    if (index === 0) {
+      const before = await send.evaluate(() => performance.timeOrigin);
+      const settings = page.getByRole("dialog", { name: "프로젝트 설정" });
+      const openSettings = button(page, "프로젝트 설정");
+      await expect(scheduler).toContainText("전체 리드 0/4 · 워커 0/5");
+      await scheduler.locator("summary").click();
+      await field("globalMaxWorkers").selectOption("7");
+      waitingProject = p.id;
+      await openSettings.click();
+      await expect(settings).toBeVisible();
+      await expect(settings.locator("#agent-status")).toContainText("잔여 75%");
+      await expect(settings.locator("#worker-count")).toHaveText("2 / 8");
+      await expect(field("leadAgent")).toHaveValue("codex");
+      await field("leadModel").selectOption("gpt-5.3-codex");
+      await field("leadEffort").selectOption("xhigh");
+      await expect(field("orchModel")).toHaveValue("");
+      await expect(field("orchEffort")).toHaveValue("");
+      await expect(scheduler).toContainText("메모리 부족");
+      await expect(scheduler).toContainText("전체 워커 한도 대기");
+      await expect(scheduler).toContainText("감독자 대기");
+      const active = scheduler.locator("#scheduler-active li");
+      await expect(active).toHaveCount(3);
+      await expect(active.nth(0)).toContainText(p.name + " · 리드 · 워커 결과 대기");
+      await expect(active.nth(1)).toContainText("Codex · gpt-5.4 · 추론 강도 높음 (high)");
+      await expect(active.nth(2)).toContainText("에이전트·모델 선택 대기");
+      await expect(field("globalMaxWorkers")).toHaveValue("7");
+      waitingProject = undefined;
+      await page.keyboard.press("Escape");
+      await expect(settings).toBeHidden();
+      await expect(openSettings).toBeFocused();
+      await expect(page.getByLabel("댓글 내용")).toHaveValue(p.body);
+      await openSettings.click();
+      await expect(field("leadModel")).toHaveValue("");
+      await field("leadAgent").selectOption("gemini");
+      await expect(field("leadModel")).toHaveValue("gemini-4-neon-high");
+      await expect(field("leadEffort")).toBeDisabled();
+      await field("leadModel").selectOption("gemini-4-neon-medium");
+      await field("maxLeads").selectOption("8");
+      await field("maxWorkersPerLead").selectOption("2");
+      await button(settings, "새로고침").click();
+      await expect(button(settings, "새로고침")).toBeEnabled();
+      const save = button(settings, "설정 저장");
+      await assertSettingsLayout(settings);
+      await save.click();
+      await expect(approval).toBeVisible();
+      await expect(approval).toBeFocused();
+      await assertSettingsLayout(settings, true);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await assertSettingsLayout(settings, true);
+      await expect(approval).toBeFocused();
+      await page.setViewportSize({ width: 1440, height: 960 });
+      await approve(approval);
+      const [patch] = await Promise.all([
+        page.waitForResponse((r) => r.url() === web + "/api/projects/" + p.id &&
+          r.request().method() === "PATCH"),
+        save.click(),
+      ]);
+      assert(patch.ok());
+      assert.deepEqual(Object.keys(patch.request().postDataJSON()).sort(), ["approvalCode", "execution"]);
+      await expect(settings).toBeHidden();
+      p.lead = { agent: "gemini", model: "gemini-4-neon-medium", effort: "" };
+      const updated = (await get("/api/projects")).find((item) => item.id === p.id);
+      assert.deepEqual(updated.execution, {
+        orchestrator: defaultLead, lead: p.lead, maxLeads: 8, maxWorkersPerLead: 2,
+        mode: "usage", backend: "herdr",
+        workers: [
+          { agent: "gemini", model: "gemini-4-neon-high", effort: "" },
+          { agent: "codex", model: "gpt-5.4", effort: "medium" },
+        ],
+      });
+      await openSettings.click();
+      await expect(field("leadAgent")).toHaveValue("gemini");
+      await expect(field("leadModel")).toHaveValue(p.lead.model);
+      await expect(field("maxLeads")).toHaveValue("8");
+      await expect(field("maxWorkersPerLead")).toHaveValue("2");
+      await button(settings, "닫기").click();
+      await expect(field("globalMaxWorkers")).toHaveValue("7");
+      await scheduler.locator("summary").click();
+      await expect(page.getByLabel("댓글 내용")).toHaveValue(p.body);
+      await expect(search).toHaveValue("비공개입력");
+      assert.equal(await send.evaluate(() => performance.timeOrigin), before);
+      assert.equal((await get("/api/scheduler")).maxWorkers, 5);
+    }
+    writeFileSync(join(home, "expected.json"), JSON.stringify(p), {
+      mode: 0o600,
+    });
     await expect(send).toHaveAttribute("aria-busy", "false");
     await expect(dialog.getByRole("status")).toHaveText("0개 선택");
     assert.deepEqual(await get(path), []);
@@ -316,21 +785,63 @@ async function smoke() {
     });
     await expect(card).toHaveCount(1);
     await expect(card).toContainText(p.body);
-    await expect(card).toContainText(
-      p.threadName + "에서 작업을 시작했습니다.",
-    );
+    await waitForNotice(id);
+    await expect(card).toContainText("리드가 작업 범위를 확인합니다.");
     await expect(card).toContainText(/작업 중.*검증 중.*확인 요청/s);
     await expect(card).toContainText("src/main.tsx");
     await expect(card).toContainText("통과");
+    await expect(card).toContainText("보내기 버튼 상태 | 선택 전 비활성 확인");
+    await expect(card).toContainText("실행 워커");
+    const expectedWorker =
+      index === 0
+        ? {
+            agent: "gemini",
+            model: "gemini-4-neon-high",
+            label: "Gemini · gemini-4-neon-high",
+            reason: "잔여량 우선 선택: Gemini",
+          }
+        : {
+            agent: "codex",
+            model: "gpt-5.4",
+            label: "Codex · gpt-5.4",
+            reason: "고정 실행: Codex",
+          };
+    await expect(card).toContainText(expectedWorker.label);
+    await expect(card).toContainText(expectedWorker.reason);
     await expect(button(card, "해결")).toBeEnabled();
     await expect(send).toHaveAttribute("aria-busy", "false");
     const items = await get(path);
     assert.equal(items.length, 1);
     assert.equal(items[0].id, id);
+    assert.equal(items[0].workflowVersion, 3);
+    assert.match(items[0].terminalId, /^ai-[0-9a-f]{24}$/);
+    assert.deepEqual(items[0].files, ["src/main.tsx"]);
+    assert.deepEqual(items[0].checks, [
+      { name: "보내기 버튼 상태 | 선택 전 비활성 확인", status: "passed" },
+    ]);
+    expect(items[0].worker).toMatchObject({
+      agent: expectedWorker.agent,
+      model: expectedWorker.model,
+      reason: expectedWorker.reason,
+      checks: [{ name: "타입 검사", status: "passed" }],
+    });
     assert.deepEqual(
       items[0].events.map((e) => e.status),
-      ["queued", "dispatched", "in_progress", "verifying", "review_required"],
+      [
+        "queued",
+        "dispatched",
+        "in_progress",
+        "in_progress",
+        "in_progress",
+        "in_progress",
+        "verifying",
+        "verifying",
+        "review_required",
+      ],
     );
+    if (index === 0) {
+      await saveReviewShot("workspace-worker-card.png");
+    }
     const rejected = await page.evaluate(
       async ({ id, target }) => {
         const { csrf } = await (await fetch("/api/health")).json();
@@ -360,10 +871,14 @@ async function smoke() {
     if (p.disabled) {
       await search.fill("");
       await expect(approval).toHaveCount(0);
-      await page.screenshot({
-        path: join(repo, "docs/evidence/rust-workspace.png"),
-        animations: "disabled",
-      });
+      if (process.env.AINTERACTIVE_UPDATE_EVIDENCE === "1") {
+        await page.screenshot({
+          path: join(repo, "docs/evidence/rust-workspace.png"),
+          animations: "disabled",
+        });
+      } else {
+        await saveReviewShot("rust-workspace.png");
+      }
     }
     await button(card, "해결").click();
     await expect(page.getByText("미해결 댓글이 없습니다")).toBeVisible();
@@ -486,9 +1001,8 @@ async function smoke() {
   assert(!("additionalTargets" in target.additionalTargets[0]));
   assert.deepEqual(created.request().postDataJSON().target, target);
   await expect(card).toHaveCount(1);
-  await expect(card).toContainText(
-    project.threadName + "에서 작업을 시작했습니다.",
-  );
+  await waitForNotice(id);
+  await expect(card).toContainText("리드가 작업 범위를 확인합니다.");
   await expect(button(card, "해결")).toBeEnabled();
   assert.equal(posts, 3);
 
@@ -509,7 +1023,11 @@ async function smoke() {
   await expect(card.locator(".summary i")).toHaveText("2");
   const items = await get(path);
   assert.equal(items.length, 2);
-  assert.deepEqual(items.find((item) => item.id === id).target, target);
+  const grouped = items.find((item) => item.id === id);
+  assert.deepEqual(grouped.target, target);
+  assert.equal(grouped.workflowVersion, 3);
+  assert.equal(grouped.worker.agent, "gemini");
+  assert.equal(grouped.worker.model, "gemini-4-neon-high");
 
   // 축소된 미리보기에서 닫기와 보내기만 드래그해 같은 댓글에 다시 연결한다.
   await page.locator("[data-action=desktop]").click();
@@ -589,7 +1107,8 @@ async function smoke() {
   await expect(dialog.getByRole("status")).toHaveText("0개 선택");
   await expect(send).toHaveAttribute("aria-busy", "false");
   assert.equal(posts, 3);
+  console.log("검토용 임시 스크린샷:", reviewShots.join(", "));
 }
 
 await smoke();
-console.log("Rust 화면 댓글 E2E 통과");
+if (captureSettings !== "only") console.log("Rust 화면 댓글 E2E 통과");
