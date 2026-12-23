@@ -1,4 +1,19 @@
-# 댓글별 수정·검증 인수 시험
+# 댓글별 수정·검증 인수 시험 (이전 TypeScript v1 기록)
+
+> [!NOTE]
+> 아래 TypeScript/Fastify v1 실행 결과는 과거 기록입니다. 현재 Rust 버전은 [빌드](../README.md#빌드와-실행) 후 `pnpm run qa`로 다음 시험을 순서대로 실행합니다.
+>
+> - 브라우저 인수 시험은 `FIXTURE_SINGLE_PROCESS=1 node tests/rust-e2e.mjs`를 사용합니다.
+> - v3·v2 격리 통합 시험은 `node tests/rust-workflow.mjs`를 사용합니다.
+> - 프록시·미리보기 시험은 `node tests/rust-preview.mjs`를 사용합니다.
+> - 스타일 검사는 `FIXTURE_SINGLE_PROCESS=1 node tests/rust-style.mjs`를 사용합니다.
+> - SQLite v1 호환성 검사는 `python3 -B tests/compat/check_v1.py`를 사용합니다.
+>
+> 격리 통합 시험은 임시 홈과 일회용 Git 저장소에서 실제 Rust `ai-server`, `ai`, `ai-worker`, `ai-catalog`를 실행합니다. `codex`, `hc`, `agy`는 가짜 실행 파일입니다. 디버그 서버에 `AINTERACTIVE_TEST_RESOURCES=ready`를 지정하고 리드와 워커에는 Gemini Neon High를 명시합니다. 실제 모델이나 사용자 세션, 실제 부하에서의 자원 판단은 검증하지 않습니다.
+>
+> v3에서는 읽기 전용 접수, 직접 실행·완료 차단, 질문 알림과 답변, 실행 중인 리드와 워커 표시, 첫 수정의 검사 실패, 재작업 뒤 누적 diff와 해시, 최종 상태 알림을 확인합니다. 별도로 임시 DB에 기존 v2 대기 작업을 넣어 직접 수정과 독립 검토 절차가 유지되는지 확인합니다.
+
+## 이전 TypeScript v1 시험 절차
 
 AInteractive 루트에서 Node 26, 설치된 pnpm 의존성, Playwright Chromium을 사용한다. 기본 모드는 `hc run`을 대체해 정해진 두 제안을 사용한다.
 

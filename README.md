@@ -1,97 +1,218 @@
 # AInteractive
 
-개발 화면에서 요소를 찍어 댓글을 등록하고 같은 핀에서 수정 결과를 확인하는 로컬 웹앱입니다. 서버·CLI·워커는 Rust 네이티브 실행 파일로, 관리 화면과 인스펙터는 Rust로 만든 WebAssembly 모듈로 실행합니다. 앱을 제공하는 데 Node.js는 필요 없습니다.
+로컬에서 개발 중인 웹 화면에 댓글을 달아 코드 수정을 요청하고, 같은 위치에서 변경 결과를 확인하는 macOS 개발 도구입니다.
 
-[관리 화면 예시](docs/evidence/rust-workspace.png) · [Rust 구현과 검증 결과](docs/implementation-plan.md) · [오케스트레이터 지침](integrations/codex/SKILL.md)
+예를 들어 **메시지 전달** 창의 **보내기** 버튼을 선택하고 “받는 사람을 한 명도 선택하지 않았을 때는 이 버튼을 비활성화해 주세요”라고 적습니다. 연결된 Codex 대화가 요청을 접수하면 리드가 수정할 파일을 정하고 워커가 코드를 변경합니다. 변경 파일과 검사 결과는 댓글 옆에 표시됩니다.
+
+[설치와 실행](#빌드와-실행) · [예제로 시작하기](#예제로-시작하기) · [내 프로젝트 연결하기](#내-프로젝트-연결하기) · [실행 설정](#실행-설정) · [문제 해결](#문제-해결)
+
+![초록 정원 예제에서 보내기 버튼에 붙인 댓글과 변경 파일, 검증 결과를 확인하는 화면](docs/evidence/rust-workspace.png)
+
+## 사용하기 전에
+
+각자 자신의 Mac에서 소스를 빌드하고 AI 계정과 로컬 저장소를 연결합니다. 데스크톱 앱과 브라우저는 같은 Mac의 로컬 서버를 사용합니다. 프로젝트 등록 정보, 댓글, 작업 기록은 기본적으로 `~/.ainteractive`에 저장됩니다. 팀원이 각자의 Mac에서 실행하면 댓글과 작업 큐도 각자 관리합니다.
+
+**댓글을 등록하면 실제 파일이 바뀔 수 있습니다.** 댓글과 답변, 선택한 요소 정보, 관련 UI 코드와 변경 내용이 선택한 외부 모델에 전달될 수 있습니다. 공유 가능한 프로젝트만 연결하세요. 워커는 수정 대상 파일의 원본과 Git 상태를 검사하고, 커밋·푸시·배포는 사용자가 결정합니다.
+
+| 용도 | 준비할 도구 |
+| --- | --- |
+| macOS에서 빌드 | Git, [Xcode Command Line Tools](https://v2.tauri.app/start/prerequisites/), [rustup](https://rustup.rs/), [Node.js 26](https://nodejs.org/en/download), [pnpm 10.33.3](https://pnpm.io/installation) |
+| 댓글 접수와 작업 실행 | 로그인한 [Codex 앱](https://developers.openai.com/codex/app/)과 [Codex CLI](https://developers.openai.com/codex/cli/), [Herdr Core](https://herdr.dev/core/)의 `hc` |
+| Gemini 리드 또는 워커 | 로그인한 [Antigravity CLI](https://antigravity.google/docs/cli/)의 `agy` |
+| 전용 브라우저 창에서 연결 | Google Chrome 또는 Chromium 계열 브라우저 |
+
+Codex 앱과 Herdr는 같은 macOS 사용자로 실행하세요. Codex 리드·워커는 실행 중인 로컬 Codex 데몬의 정식 `0.179.0` 이상 `1.0.0` 미만 버전을 지원합니다. 데스크톱 앱은 서버를 시작할 때 `~/.local/bin/hc`를 사용합니다.
 
 ## 빌드와 실행
 
-`/Users/kmh/projects/AInteractive`에서 실행하세요. 처음에는 rustup으로 도구 모음을 준비하고 `wasm-bindgen`을 저장소의 `tools/bin`에 설치합니다.
+### 1. 소스와 빌드 도구 준비
+
+처음 설치할 때 터미널에서 실행하세요. 이후 명령은 별도 안내가 없으면 `AInteractive` 저장소 루트에서 실행합니다.
 
 ```sh
-export CARGO_BUILD_JOBS=1 RAYON_NUM_THREADS=1 GOMAXPROCS=1
+git clone https://github.com/MinhoKang/AInteractive.git
+cd AInteractive
+pnpm install --frozen-lockfile
 rustup toolchain install 1.100.1 --profile minimal
 rustup target add --toolchain 1.100.1 wasm32-unknown-unknown
-nice -n 12 cargo +1.100.1 install --locked --root tools --version 0.2.130 wasm-bindgen-cli -j1
+cargo +1.100.1 install --locked --root tools --version 0.2.130 wasm-bindgen-cli -j1
 ```
 
+### 2. 서버와 화면 빌드
+
 ```sh
-nice -n 12 cargo +1.100.1 build -j1 -p ai-server -p ai -p ai-worker
-nice -n 12 cargo +1.100.1 run -p xtask -- build-web
+pnpm run build
+```
+
+이 명령은 `target/debug/`에 `ai-server`, `ai`, `ai-worker`, `ai-catalog`를 만들고, `public/pkg/`에 관리 화면과 요소 선택 도구의 WebAssembly 파일을 생성합니다. 빌드가 끝나면 아래 두 실행 방법 중 하나를 선택하세요.
+
+### macOS 데스크톱 앱
+
+```sh
+pnpm desktop:mac
+open target/debug/bundle/macos/AInteractive.app
+```
+
+다음부터는 저장소의 [AInteractive.command](AInteractive.command)를 더블클릭해도 됩니다. 앱은 서버가 꺼져 있으면 Herdr의 `rs-app` 세션에서 시작합니다. 창을 닫아도 서버는 실행되며 다음에 앱을 열면 같은 서버에 연결합니다.
+
+현재 앱은 로컬 개발용으로 서명됩니다. **빌드한 저장소를 원래 위치에 보관하세요.** 앱은 그 경로에서 서버 실행 파일과 웹 리소스, 작업 지침을 찾습니다. 다른 Mac에서 사용하려면 그 Mac에서 다시 빌드하세요.
+
+프로젝트가 하나만 등록돼 있으면 앱이 해당 프로젝트를 바로 엽니다. 프로젝트를 추가하려면 왼쪽 위 AInteractive 로고를 눌러 홈으로 이동하세요.
+
+### 브라우저
+
+```sh
 target/debug/ai-server
 ```
 
-- `ai-server`, `ai`, `ai-worker`를 같은 디렉터리(`target/debug` 또는 `target/release`)에 둡니다. `build-web`은 두 Wasm 모듈과 로더를 `public/pkg`에 생성합니다.
-- 서버는 빌드한 저장소의 절대 경로를 기준으로 웹 파일과 오케스트레이터 지침을 찾습니다.
-- [관리 화면](http://localhost:4310)은 같은 출처의 `/api`를 사용합니다. 웹 포트는 `AINTERACTIVE_WEB_PORT`, 로컬 REST API(`127.0.0.1:4311`) 포트는 `AINTERACTIVE_PORT`로 바꿉니다. 데이터는 `AINTERACTIVE_HOME`(기본 `~/.ainteractive`)에 저장합니다.
-- 서버 터미널을 열어 두세요. [프로젝트 등록·수정](docs/registration.md)에 필요한 일회용 승인 코드가 표시됩니다.
+터미널을 열어 둔 채 [관리 화면](http://localhost:4310)을 엽니다. 앱이 이미 서버를 시작했다면 같은 주소로 바로 접속하세요. 빌드된 서버와 관리 화면은 Node.js 없이도 실행됩니다.
 
-## macOS 데스크톱 앱
+## 예제로 시작하기
 
-[Tauri 데스크톱 앱](desktop/src/main.rs)은 Rust와 macOS의 WKWebView를 사용합니다. `pnpm desktop:mac`으로 빌드하고 [AInteractive.app](target/debug/bundle/macos/AInteractive.app)을 엽니다. 로컬 테스트용 서명만 적용합니다. [AInteractive.command](AInteractive.command)를 더블클릭해도 같은 앱을 열 수 있습니다.
+저장소에 포함된 두 React 예제에는 요소 선택용 Vite 플러그인이 설정돼 있습니다. 새 터미널에서 저장소 루트로 이동해 실행하세요.
 
-앱을 열면 [시작 코드](desktop/src/startup.rs)가 AInteractive 서버(4310·4311)를 확인합니다. 이 저장소와 같은 상위 폴더의 `nowz-new`가 `http://localhost:5173`으로 등록돼 있으면 NOWZ 개발 서버(5174)와 [프록시](docs/install.md#웹앱-탭에서-연결하기)(5173)도 준비합니다. 한 프로젝트만 등록돼 있으면 바로 엽니다. 로그인은 앱 전용 저장소를 사용합니다.
-
-- 꺼진 서비스만 `~/.local/bin/hc`로 시작합니다. Herdr 창을 열 필요가 없습니다. 앱을 종료해도 세션을 유지하며 다음 실행 때 재사용합니다. 자동 실행한 서버의 승인 코드는 Herdr의 `rs-app` 세션에 표시됩니다.
-- NOWZ는 `.nvmrc`의 Node 버전, Yarn과 Doppler 로그인이 필요합니다. 세션 이름은 `nowz-dev-5174`, `nowz-proxy-5173`입니다. 다른 프로그램이 포트를 사용 중이면 자동 종료하지 않습니다. 충돌을 해결한 뒤 **다시 시도**를 누르세요.
-- 다른 프로젝트는 개발 서버를 별도로 실행하세요. 앱은 등록 정보에서 임의의 실행 명령을 읽지 않습니다.
-
-## 웹앱에서 바로 연결하기
-
-[기존 포트로 프록시 실행](docs/install.md#웹앱-탭에서-연결하기) 후 프로젝트를 열면 같은 탭에서 요소를 선택할 수 있습니다. 개발 서버를 다른 포트로 실행하고 기존 포트로 HTTP와 WebSocket을 전달합니다. 프로젝트 파일 수정은 필요 없습니다.
-
-## 전용 Chrome 창에서 연결하기
-
-1. 로컬 개발 서버와 AInteractive를 실행하고 [프로젝트를 등록](docs/registration.md)합니다.
-2. 프로젝트를 열어 **Chrome에서 연결**을 누릅니다. 터미널에서는 `target/debug/ai-server preview`를 실행해도 됩니다. 이미 실행 중이던 구버전 서버에서는 실행 파일을 사용하세요.
-3. 새 창에서 로그인한 뒤 **댓글**을 눌러 요소를 선택하세요. 새 창을 열 때마다 별도 프로필을 사용합니다. 같은 창에서 프로젝트를 바꾸면 등록돼 있던 다른 프로젝트에도 연결됩니다.
-
-[프록시의 동작과 제한](docs/install.md) · 별도 창 없이 직접 연결하려면 아래 개발용 플러그인을 사용할 수 있습니다.
-
-## 기존 Vite 프로젝트의 연결 변경
-
-이전 플러그인이나 복사해 둔 모듈을 쓰고 있다면 개발 전용 설정의 가져오기 경로를 아래처럼 바꾸고 Vite를 재시작하세요. [플러그인](docs/install.md)은 저장소의 `public/pkg`를 읽으므로 `index.mjs`만 옮기면 작동하지 않습니다.
-
-```js
-import { ainteractive } from "/Users/kmh/projects/AInteractive/packages/vite-plugin/index.mjs";
+```sh
+(cd fixtures/project-a && pwd -P)
+pnpm fixtures
 ```
+
+첫 번째 명령이 출력한 경로를 **모래 서재**의 **로컬 저장소 경로**에 그대로 붙여넣으세요. 두 번째 명령은 두 예제의 개발 서버를 실행합니다.
+
+| 프로젝트 | 개발 서버 주소 | 예제 폴더 |
+| --- | --- | --- |
+| 모래 서재 | `http://127.0.0.1:4312` | [fixtures/project-a](fixtures/project-a) |
+| 초록 정원 | `http://127.0.0.1:4313` | [fixtures/project-b](fixtures/project-b) |
+
+1. Codex 앱에서 예제 작업을 받을 로컬 대화를 열고 아래 [프로젝트 등록 절차](#프로젝트-등록)에 따라 **모래 서재**를 등록합니다.
+2. AInteractive에서 모래 서재를 열고 **연결됨**을 확인합니다. **탐색** 모드에서 **데모 로그인 → 메시지 전달**을 누릅니다.
+3. **댓글**로 전환하고 **보내기** 버튼을 선택합니다. “채팅방을 선택하기 전에는 보내기 버튼을 비활성화하고, 한 곳 이상 선택하면 활성화해 주세요”라고 적고 **댓글 등록**을 누릅니다.
+4. 작업이 끝나면 선택한 채팅방이 0개일 때와 1개일 때 버튼 상태를 비교합니다. 댓글의 변경 파일과 검사 결과를 검토한 뒤 **해결**을 누릅니다.
+
+이 예제도 실제 AI 사용량을 소모하고 `fixtures/project-a/src/`의 파일을 수정합니다. 모델 호출 없이 흐름만 확인하려면 [자동화 검사](#자동화-검사)를 사용하세요.
+
+## 내 프로젝트 연결하기
+
+### 프로젝트 등록
+
+1. 대상 프로젝트에서 평소 사용하는 명령으로 개발 서버를 실행합니다. 프로젝트 루트에서 `pwd -P`로 절대 경로를 확인합니다.
+2. Codex 앱에서 요청을 접수할 로컬 대화를 엽니다. macOS에서 **⌘ + ⌥ + L**로 대화 링크를 복사한 뒤 `codex://threads/` 뒤의 UUID만 가져옵니다. [대화 링크와 단축키](https://learn.chatgpt.com/docs/app/commands)
+3. AInteractive 홈의 **프로젝트 등록**에 아래 항목을 입력합니다. 처음에는 실행 설정을 기본값으로 두어도 됩니다.
+4. **프로젝트 등록**을 누르고 승인 코드 입력란이 나타나면 서버가 표시한 일회용 코드를 입력해 다시 등록합니다. 코드는 5분간 유효합니다.
+
+| 입력 항목 | 입력할 값 |
+| --- | --- |
+| 프로젝트 이름 | 앱에서 구분할 이름 |
+| 개발 서버 주소 | `http://localhost:5173`처럼 경로를 뺀 주소. `localhost`와 `127.0.0.1` 중 실제 개발 서버에 맞는 표기를 사용하세요. |
+| 로컬 저장소 경로 | 대상 프로젝트의 `src/`가 있는 폴더의 절대 경로 |
+| Codex 대화 제목 | 연결할 대화의 제목 |
+| Codex 대화 ID | 해당 대화에서 복사한 36자 UUID |
+
+**승인 코드 위치**는 서버를 시작한 방법에 따라 달라집니다. 데스크톱 앱이 자동으로 시작했다면 Herdr에서 `rs-app` 세션을 열고, 직접 실행했다면 `ai-server`를 실행한 터미널을 확인하세요.
+
+### 화면에서 요소 선택하기
+
+등록한 프로젝트를 열고 미리보기 위에 **연결됨**이 표시되는지 확인하세요. 화면은 보이지만 요소를 선택할 수 없다면 다음 중 한 가지 방법으로 연결합니다.
+
+| 사용 환경 | 연결 방법 |
+| --- | --- |
+| 개발 서버를 그대로 사용 | **Chrome에서 연결**을 누릅니다. 새 창은 별도 프로필을 사용하므로 필요한 경우 다시 로그인합니다. |
+| 데스크톱 앱 안에서 작업 | 개발 서버를 다른 포트로 옮기고 등록한 주소에서 AInteractive 프록시를 실행합니다. |
+| Vite 설정을 직접 관리 | [예제 설정](fixtures/project-a/vite.config.mjs)을 참고해 [개발용 플러그인](packages/vite-plugin/index.mjs)을 추가하고 Vite를 재시작합니다. 가져오기 경로는 설치한 저장소 위치에 맞춥니다. |
+
+예를 들어 등록 주소가 `http://localhost:5173`이라면 대상 개발 서버를 `127.0.0.1:5174`에서 실행하고, AInteractive 루트의 별도 터미널에서 아래 명령을 실행합니다.
+
+```sh
+target/debug/ai-server proxy http://localhost:5173 5174
+```
+
+프록시는 미리보기의 HTML에 요소 선택 도구를 추가합니다. 프로젝트에 맞는 포트 설정과 브라우저 제한은 [연결 가이드](docs/install.md)를 참고하세요.
+
+<details>
+<summary>NOWZ 개발 환경의 자동 실행 조건</summary>
+
+AInteractive와 같은 상위 폴더에 있는 `nowz-new`를 `http://localhost:5173`으로 등록하면 데스크톱 앱이 개발 서버(5174)와 프록시(5173)를 자동으로 준비합니다. `.nvmrc`에 지정된 Node.js, Yarn, Doppler 로그인이 필요합니다. 실행 기록은 Herdr의 `nowz-dev-5174`, `nowz-proxy-5173` 세션에서 확인합니다. 다른 프로젝트의 개발 서버는 직접 실행하세요.
+
+</details>
 
 ## 댓글에서 결과 확인까지
 
-1. 등록한 프로젝트를 [웹앱 프록시, 전용 Chrome 창 또는 개발용 플러그인](docs/install.md)으로 연결합니다.
-2. **탐색**에서 원하는 화면을 열고 **댓글**로 전환합니다. 같은 경로에서 최대 20개 요소를 한 댓글로 묶을 수 있습니다.
-   - 클릭하면 한 요소를, 드래그하면 범위 안의 요소를 바로 확정합니다.
-   - Ctrl 또는 ⌘를 누른 채 클릭하면 요소를 추가하거나 빼고, 드래그하면 범위를 추가합니다. 이어서 더 선택할 수 있습니다.
-   - 선택을 마치려면 선택 완료 버튼을 누르거나 개발 화면 안에서 Enter를 누르세요. 키를 놓고 마지막 요소를 클릭하면 그 요소까지 추가해 확정합니다. Esc로 취소합니다.
-3. 등록하면 선택한 요소 전체에 댓글 ID와 번호가 하나씩 부여됩니다. 지정한 Codex 대화로 자동 전달을 시도하며 메시지 첫 줄에 댓글 본문이 인용됩니다. **댓글과 선택한 UI 원본이 외부 모델에 전달될 수 있으므로 공유 가능한 프로젝트만 연결하세요.**
-4. 기존 대화의 오케스트레이터가 Herdr 읽기 전용 워커의 제안을 검토하고 모든 대상에서 결과를 확인합니다. 안전한 제안 하나로 전체를 수정할 수 없으면 적용 전에 범위를 묻거나 댓글을 나눠 달라고 요청합니다. 같은 대화에서 답하세요. 핀에서 변경 파일과 전후 결과를 확인한 뒤 사용자가 **해결**을 결정합니다. 커밋·푸시·배포는 자동화하지 않습니다.
+**탐색**으로 작업할 화면을 연 다음 **댓글**로 전환합니다. 같은 화면 경로에서 최대 20개 요소를 한 댓글로 묶을 수 있습니다.
 
-실제 전달에는 로그인한 Codex CLI, 로컬 `hc`, 같은 사용자로 실행 중인 Herdr와 Codex 앱이 필요합니다. [워커](docs/daemon.md)는 Codex 데몬의 정식 `0.x.y` 버전 중 `0.179.0` 이상을 지원하며, 읽기 전용·네트워크 차단 등 격리 조건을 확인한 뒤에만 원본을 보냅니다.
+| 동작 | 조작 |
+| --- | --- |
+| 요소 하나 또는 영역 선택 | 클릭 또는 드래그 |
+| 여러 요소 추가·해제 | ⌘ 또는 Ctrl을 누른 채 클릭. 드래그하면 영역을 추가합니다. |
+| 선택 확정 | **선택 완료** 또는 미리보기 안에서 Enter |
+| 선택 취소 | Esc |
 
-서버는 시도마다 `codex queue --resume`으로 지정 대화에 한 번만 전달합니다. 명령이 정상 종료돼도 대화 자동 재개 실패 경고가 있으면 즉시 **전달 불명**으로 바뀝니다. **접수 대기** 중 90초 동안 시작 회신이 없거나 전달 결과를 확인할 수 없어도 **전달 불명**으로 바뀝니다. 자동으로 다시 보내지 않으며 취소 전까지 같은 시도의 늦은 회신을 받습니다. [기존 대화에서 미접수를 확인한 뒤에만 전달을 취소하세요.](integrations/codex/README.md#보관과-복구)
+**댓글 등록**을 누르면 선택한 요소에 핀이 생깁니다. 새 댓글은 다음 순서로 처리됩니다.
 
-## React 예제와 브라우저 검사
+1. **오케스트레이터**가 연결된 Codex 대화에서 요청을 접수하고 리드에게 위임합니다. 추가 질문과 최종 결과도 이 대화로 돌아옵니다.
+2. **리드**가 관련 코드와 자원 상태를 확인하고 수정할 파일이 겹치지 않도록 작업을 나눕니다.
+3. **워커**가 배정된 파일의 원본을 확인하고 변경 사항을 기록합니다. 리드는 실제 변경 내용과 검사 결과를 검토해 필요하면 재작업을 요청합니다.
+4. **답변 필요**가 표시되면 연결한 대화에서 답합니다. **확인 요청**이 표시되면 핀에서 변경 파일과 검사 근거를 확인하고 실제 화면을 점검한 뒤 **해결**을 누릅니다.
 
-Node.js 26과 pnpm 10.33.3은 React 예제와 브라우저 QA에 사용합니다. 처음에 `pnpm install`로 의존성을 준비하고 예제를 볼 때 별도 터미널에서 `pnpm fixtures`를 실행하세요.
+워커는 등록한 루트의 `src/`에서 선택한 요소와 연결할 수 있는 UI 파일을 찾습니다. 한 번에 최대 16개 파일, 총 64,000바이트까지 읽습니다. 첫 수정 전에 대상 파일에 미커밋 변경이 있거나 작업 도중 원본이 달라지면 쓰기를 중단합니다. [지원 파일과 검토·복구 절차](docs/daemon.md)
 
-| 예제 | 개발 출처 | 저장소 루트 |
+## 실행 설정
+
+홈에서는 프로젝트 옆 **연필 버튼**을 누릅니다. 프로젝트 안에서는 댓글 패널 상단의 **프로젝트 설정**을 누르면 같은 실행 설정이 모달로 열립니다. 작성 중인 댓글과 미리보기를 유지한 채 **설정 저장**을 누르고 프로젝트 승인 코드를 입력할 수 있습니다.
+
+| 항목 | 기본값 | 변경할 수 있는 내용 |
 | --- | --- | --- |
-| 모래 서재 | `http://127.0.0.1:4312` | `/Users/kmh/projects/AInteractive/fixtures/project-a` |
-| 초록 정원 | `http://127.0.0.1:4313` | `/Users/kmh/projects/AInteractive/fixtures/project-b` |
+| 오케스트레이터 | 연결한 Codex 대화의 설정 | 모델과 추론 강도 |
+| 리드 | Codex | Codex 또는 Gemini, 모델과 추론 강도 |
+| 작업 워커 | Codex 1개 고정 | Codex·Gemini 후보와 순서, 모델과 추론 강도 |
+| 프로젝트 동시 실행 한도 | 리드 1개, 리드당 워커 1개 | 각각 1~8개 |
+| 전체 동시 실행 한도 | 리드 2개, 워커 3개 | 이 Mac에서 실행하는 전체 프로젝트에 각각 1~8개 |
 
-브라우저 검사에는 Playwright용 Chromium이 필요합니다. 인수 시험은 `pnpm fixtures`와 별도로 전용 포트(기본 4710~4713)에서 임시 DB와 예제 복사본을 사용합니다.
+Gemini를 선택하면 기본 모델은 **Gemini Neon High**입니다. Gemini의 추론 강도는 모델 이름에 포함됩니다. 워커 배정 방식은 다음 세 가지입니다.
 
-프록시 검사는 `node tests/rust-preview.mjs`로 실행합니다. 테스트 전용 포트 4810, 4811, 4812을 사용합니다.
+- **고정**은 지정한 워커 하나를 사용합니다.
+- **우선순위**는 목록에서 실행 가능한 첫 워커를 선택합니다.
+- **잔여량 우선**은 확인된 잔여량이 가장 많은 후보를 선택합니다. 조회된 한도 중 가장 낮은 잔여 비율을 사용하며, 동률이면 초기화가 빠른 후보를 우선합니다. 모든 후보의 잔여량이 미상이면 목록 순서를 따릅니다.
 
-## 기존 macOS 검증 기록
+홈이나 프로젝트 화면에서 **전체 동시 실행 한도**를 펼쳐 값을 바꾼 뒤 **전체 한도 저장**을 누르세요. 모델 설정은 새 댓글부터 적용됩니다. 동시 실행 한도는 다음 작업을 시작할 때부터 적용되며, 한도를 낮춰도 진행 중인 작업은 계속됩니다. [프로젝트 설정과 기본값](docs/registration.md)
 
-네이티브 빌드, `xtask build-web`, 코드 형식 검사와 [크레이트별 테스트](docs/implementation-plan.md)가 통과했습니다. Linux는 검증하지 않았습니다.
+### 작업이 대기할 때
 
-- [SQLite v1 호환성](docs/rust-db-compat.md) 검사에서 기존 형식의 프로젝트와 댓글을 읽고 서버 재시작 후 중복 전달이 없음을 확인했습니다.
-- [브라우저 인수 시험](tests/rust-e2e.mjs)은 Codex와 Herdr 전달을 모의해 통과했습니다.
-- [스타일 검사](tests/rust-style.mjs)에서 메시지 전달 모달의 검색 안내 문구 색상이 `rgb(217, 220, 225)`에서 `rgb(98, 105, 120)`으로 바뀌고 초대장 전달 모달의 스타일은 유지됐습니다.
-- 워크스페이스 테스트 39건과 `pnpm run qa`가 통과했습니다. [H-721 실제 앱 연동 시험](docs/rust-desktop.md)에서도 [원래 핀의 확인 요청](docs/evidence/rust-desktop.png)을 확인했습니다.
+서버는 리드와 워커를 시작하기 전에 실행 한도, CPU 사용률, 가용 메모리, 메모리 압력, 스왑 증가량과 파일 충돌을 확인합니다. 리드 자리가 남아 있어도 시스템 부하가 높으면 새 작업이 대기합니다. 실행 현황에서 대기 사유를 확인하세요. 자원이 회복되거나 파일 예약이 풀리면 실행 가능한 작업부터 자동으로 시작합니다.
 
-## 이전 버전 기록
+## 문제 해결
 
-이전 TypeScript 버전의 [Phase 0 실험](docs/phase-0.md), [인수 시험](docs/acceptance.md), [H-721 실제 대화 시험](docs/desktop-live.md)은 과거 기록입니다. Rust 버전의 검증 결과로 사용하지 않습니다.
+| 증상 | 확인할 내용 |
+| --- | --- |
+| 앱이 시작되지 않음 | `~/.local/bin/hc`와 `target/debug/ai-server`가 있는지, 4310·4311 포트를 다른 프로그램이 사용하는지 확인합니다. |
+| 새 설정이 보이지 않음 | 빌드 후 실행 중인 서버가 이전 버전인지 확인합니다. 진행 중인 작업이 끝나면 서버를 새 버전으로 다시 시작하고 프로젝트 상단의 **앱 새로고침**을 누릅니다. |
+| 화면에서 댓글을 달 수 없음 | 등록한 주소와 개발 서버의 호스트·포트를 대조하고 [연결 방법](docs/install.md)을 확인합니다. |
+| 등록한 프로젝트의 코드가 수정되지 않음 | 개발 서버와 저장소 경로가 같은 프로젝트를 가리키는지, 수정할 파일이 Git에 커밋돼 있는지 확인합니다. |
+| Gemini 미연결 또는 잔여량 알 수 없음 | `agy models`와 `agy usage --json`이 응답하는지 확인한 뒤 **실행 설정 → 새로고침**을 누릅니다. |
+| 전달 불명 | 연결한 대화에서 접수 여부를 먼저 확인합니다. 접수되지 않은 경우에만 전달을 취소하고 재시도합니다. [전달 복구 절차](integrations/codex/README.md#보관과-복구) |
+
+## 개발 및 검증
+
+### 자동화 검사
+
+빌드를 마친 뒤 저장소 루트에서 실행합니다. 브라우저 검사에는 Playwright의 Chromium이 필요하고, 이전 SQLite 데이터 호환성 검사에는 Python 3가 필요합니다. 예제 서버는 테스트가 별도로 실행합니다.
+
+```sh
+pnpm exec playwright install chromium
+pnpm run check
+pnpm test
+pnpm run qa
+```
+
+`pnpm run qa`는 [브라우저에서 설정과 댓글 흐름](tests/rust-e2e.mjs)을 확인하고, [임시 Git 저장소에서 실제 서버·CLI·워커](tests/rust-workflow.mjs)를 연결합니다. AI 모델과 Herdr 호출에는 테스트 대역을 사용합니다. [미리보기](tests/rust-preview.mjs), [스타일](tests/rust-style.mjs), [기존 SQLite 데이터 호환성](tests/compat/check_v1.py)도 검사합니다.
+
+### 로컬 실행 환경
+
+| 항목 | 기본값 | 용도 |
+| --- | --- | --- |
+| `AINTERACTIVE_HOME` | `~/.ainteractive` | 프로젝트, 댓글, 작업 기록 |
+| `AINTERACTIVE_WEB_PORT` | `4310` | 브라우저 관리 화면 |
+| `AINTERACTIVE_PORT` | `4311` | 로컬 API |
+| `AINTERACTIVE_CHROME` | macOS의 Google Chrome | 전용 창에서 사용할 브라우저 실행 파일 경로 |
+
+데스크톱 앱은 기본 포트 4310·4311을 사용합니다. 브라우저에서 포트를 변경하면 개발용 플러그인의 `parentOrigin`도 관리 화면 주소에 맞추세요.
+
+[설치와 연결](docs/install.md) · [프로젝트 등록](docs/registration.md) · [리드와 워커](docs/daemon.md) · [Codex 연동](integrations/codex/README.md) · [오케스트레이터 지침](integrations/codex/SKILL.md) · [검증 기록](docs/implementation-plan.md)
