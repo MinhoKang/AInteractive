@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+.ainteractive/
+*.sqlite*
+.env
+.env.local
+.DS_Store
+
+/target/
+/tools/
+/public/pkg/
+/desktop/gen/
+/desktop/target/

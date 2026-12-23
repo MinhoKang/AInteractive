@@ -1,0 +1,49 @@
+<main class="dashboard">
+  <section>
+    <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#icon-boxes"/></svg>내 작업 공간</p>
+    <div id="intro">
+      <h1>화면을 짚고,<br> <em>댓글로</em> 이야기하세요.</h1>
+      <p class="intro">실제 개발 화면에서 요소를 선택해 의견을 남기세요.<br>
+        연결한 Codex 대화에서 수정하고 검증한 결과를<br> 같은 위치에서 확인할 수 있어요.</p>
+      <div class="example" aria-label="화면 댓글 예시">
+        <span>사용 예시</span>
+        <div class="sample">
+          <small>● · ● · ●</small><b>메시지 전달</b>
+          <div>이름으로 검색 <i>1</i><svg class="icon" aria-hidden="true"><use href="#icon-mouse-pointer-2"/></svg></div>
+          <b>보내기</b>
+        </div>
+        <aside>
+          <small><svg class="icon" aria-hidden="true"><use href="#icon-message-square"/></svg>검색 입력창</small>
+          안내 문구를 조금 더 진하게 해 주세요.
+        </aside>
+      </div>
+    </div>
+    <div id="projects" hidden>
+      <h1>프로젝트 <sup></sup></h1>
+      <div id="list"></div>
+      <h2 class="mt-10 mb-3">최근 작업</h2>
+      <div id="recent"><p>불러오는 중…</p></div>
+    </div>
+  </section>
+  <form class="paper" id="register">
+    <div class="row">
+      <h2 class="grow">프로젝트 등록</h2>
+      <button type="button" data-action="reset" hidden>취소</button>
+    </div>
+    <p>로컬 개발 서버와 기존 대화를 연결합니다.</p>
+    <fieldset>
+      <label>프로젝트 이름<input name="name" required pattern=".*\S.*" placeholder="예시 프로젝트" autocomplete="off"></label>
+      <label>개발 서버 주소<input name="origin" type="url" required placeholder="http://localhost:4312" autocomplete="off"></label>
+      <label>로컬 저장소 경로<input name="root" required pattern=".*\S.*" placeholder="/Users/me/projects/example" autocomplete="off"></label>
+      <label>Codex 대화 제목<input name="threadName" required pattern=".*\S.*" placeholder="디자인 피드백" autocomplete="off"></label>
+      <label>Codex 대화 ID<input name="threadId" required pattern=".*\S.*" placeholder="기존 대화의 고유 ID" autocomplete="off"></label>
+      <label id="approval" hidden>프로젝트 승인 코드<input name="approvalCode" type="password" autocomplete="one-time-code" disabled required></label>
+    </fieldset>
+    <p role="alert" hidden></p>
+    <button class="primary w-full mt-6">
+      <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>
+      <span>프로젝트 등록</span>
+      <svg class="icon ml-auto" aria-hidden="true"><use href="#icon-arrow-right"/></svg>
+    </button>
+  </form>
+</main>

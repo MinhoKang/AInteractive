@@ -1,0 +1,16 @@
+{
+  "productName": "AInteractive",
+  "version": "0.1.0",
+  "identifier": "local.ainteractive.desktop",
+  "build": {
+    "frontendDist": "offline"
+  },
+  "app": {
+    "windows": [],
+    "security": { "capabilities": [] }
+  },
+  "bundle": {
+    "targets": ["app"],
+    "icon": ["icons/icon.png", "icons/icon.icns"]
+  }
+}

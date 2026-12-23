@@ -1,0 +1,21 @@
+{
+  "name": "@ainteractive/project-a",
+  "private": true,
+  "type": "module",
+  "exports": "./src/main.tsx",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "react": "^19",
+    "react-dom": "^19"
+  },
+  "devDependencies": {
+    "vite": "^8",
+    "@vitejs/plugin-react": "^6",
+    "@types/react": "^19",
+    "@types/react-dom": "^19"
+  }
+}

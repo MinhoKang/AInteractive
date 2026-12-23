@@ -1,0 +1,420 @@
+mod api;
+mod dashboard;
+mod dom;
+mod model;
+mod panel;
+mod workspace;
+
+use dashboard::Dashboard;
+use dom::*;
+use model::{Project, local_origin};
+use std::cell::RefCell;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::spawn_local;
+use web_sys::{Element, Event, EventSource, HtmlSelectElement, KeyboardEvent, MouseEvent};
+use workspace::Workspace;
+
+#[derive(Default)]
+struct App {
+    projects: Vec<Project>,
+    loaded: bool,
+    home: Dashboard,
+    workspace: Option<Workspace>,
+    generation: u64,
+    comments_request: u64,
+    refreshing: bool,
+    pending: bool,
+    checking: bool,
+    project_error: String,
+    health_error: String,
+    events: Option<EventSource>,
+}
+
+thread_local! {
+    static APP:RefCell<App>=RefCell::new(App::default());
+}
+
+fn with_app(f: impl FnOnce(&mut App)) {
+    APP.with_borrow_mut(f);
+}
+
+fn with_workspace(f: impl FnOnce(&mut Workspace)) {
+    with_app(|app| {
+        if let Some(w) = &mut app.workspace {
+            f(w)
+        }
+    });
+}
+
+fn valid_project(p: &Project) -> bool {
+    !p.id.is_empty()
+        && !matches!(p.id.as_str(), "." | "..")
+        && local_origin(&p.origin)
+        && window()
+            .location()
+            .origin()
+            .is_ok_and(|origin| origin != p.origin)
+}
+
+impl App {
+    fn error(&self) {
+        let error = if self.project_error.is_empty() {
+            &self.health_error
+        } else {
+            &self.project_error
+        };
+        q(".error span").set_text_content(Some(error));
+        hide(".error", error.is_empty());
+    }
+
+    fn health(&mut self) {
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        spawn_local(async {
+            let result = api::get::<api::Health>("/health").await;
+            with_app(|app| {
+                app.checking = false;
+                for key in ["codex", "herdr"] {
+                    let online = result
+                        .as_ref()
+                        .map(|h| if key == "codex" { h.codex } else { h.herdr });
+                    q(&format!("#{key}")).set_class_name(if matches!(online, Ok(true)) {
+                        "online"
+                    } else {
+                        ""
+                    });
+                    q(&format!("#{key} small")).set_text_content(Some(match online {
+                        Ok(true) => "연결됨",
+                        Ok(false) => "미연결",
+                        Err(_) => "확인 불가",
+                    }));
+                }
+                app.health_error = result.err().unwrap_or_default();
+                app.error();
+            });
+        });
+    }
+
+    fn refresh(&mut self) {
+        self.health();
+        if self.refreshing {
+            self.pending = true;
+            return;
+        }
+        self.refreshing = true;
+        let generation = self.generation;
+        spawn_local(async move {
+            let result = api::get::<Vec<Project>>("/projects")
+                .await
+                .and_then(|list| {
+                    if list.iter().all(valid_project) {
+                        Ok(list)
+                    } else {
+                        Err(api::INVALID.into())
+                    }
+                });
+            with_app(|app| {
+                app.refreshing = false;
+                if generation == app.generation {
+                    match result {
+                        Ok(list) => {
+                            app.project_error.clear();
+                            let changed = !app.loaded || app.projects != list;
+                            app.projects = list;
+                            app.loaded = true;
+                            if changed {
+                                app.route();
+                            } else {
+                                app.fetch_comments();
+                            }
+                        }
+                        Err(error) => {
+                            app.project_error = error;
+                            if !app.loaded {
+                                q("#page").set_text_content(None);
+                            } else {
+                                app.fetch_comments();
+                            }
+                        }
+                    }
+                    app.error();
+                }
+                if app.pending || generation != app.generation {
+                    app.pending = false;
+                    app.refresh();
+                }
+            });
+        });
+    }
+
+    fn fetch_comments(&mut self) {
+        self.comments_request += 1;
+        let request = self.comments_request;
+        if let Some(w) = &self.workspace {
+            let project = w.project.id.clone();
+            spawn_local(async move {
+                let result = api::comments(&project).await;
+                with_app(|app| {
+                    if request == app.comments_request
+                        && let Some(w) = &mut app.workspace
+                    {
+                        w.loaded(result);
+                    }
+                });
+            });
+        } else if window().location().pathname().as_deref() == Ok("/") {
+            let ids: Vec<_> = self.projects.iter().map(|p| p.id.clone()).collect();
+            spawn_local(async move {
+                let mut logs = Vec::new();
+                let mut failed = false;
+                for id in ids {
+                    if APP.with_borrow(|app| app.comments_request != request) {
+                        return;
+                    }
+                    match api::comments(&id).await {
+                        Ok(mut items) => logs.append(&mut items),
+                        Err(_) => failed = true,
+                    }
+                }
+                with_app(|app| {
+                    if request == app.comments_request {
+                        Dashboard::recent(&app.projects, logs, failed);
+                    }
+                });
+            });
+        }
+    }
+
+    fn navigate(&mut self, path: &str) {
+        if window()
+            .history()
+            .unwrap()
+            .push_state_with_url(&JsValue::NULL, "", Some(path))
+            .is_ok()
+        {
+            if self.loaded {
+                self.route();
+            }
+            self.refresh();
+        }
+    }
+
+    fn route(&mut self) {
+        let path = window().location().pathname().unwrap_or_default();
+        let project = self
+            .projects
+            .iter()
+            .find(|p| api::project(&p.id) == path.trim_end_matches('/'))
+            .cloned();
+        let switcher: HtmlSelectElement = q("header select").unchecked_into();
+        switcher.set_hidden(project.is_none());
+        if let Some(p) = project {
+            switcher.set_text_content(None);
+            attr(&add(&switcher, "option", "", "모든 프로젝트"), "value", "");
+            for item in &self.projects {
+                attr(&add(&switcher, "option", "", &item.name), "value", &item.id);
+            }
+            switcher.set_value(&p.id);
+            if let Some(w) = &mut self.workspace
+                && w.project.same_workspace(&p)
+            {
+                w.project = p;
+                w.labels();
+            } else {
+                self.generation += 1;
+                self.home = Dashboard::default();
+                self.workspace = None;
+                self.workspace = Some(Workspace::mount(p));
+            }
+        } else {
+            self.workspace = None;
+            if path == "/" {
+                if document().get_element_by_id("register").is_none() {
+                    self.generation += 1;
+                    self.home = Dashboard::default();
+                    q("#page").set_inner_html(include_str!("dashboard.html"));
+                }
+                self.home.list(&self.projects);
+            } else {
+                self.generation += 1;
+                q("#page").set_inner_html(
+                    r#"<a class="m-auto" href="/">프로젝트를 찾을 수 없습니다. 홈으로 이동</a>"#,
+                );
+            }
+        }
+        self.fetch_comments();
+    }
+
+    fn click(&mut self, event: MouseEvent) {
+        let Some(el) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+            return;
+        };
+        if let Some(link) = el.closest("a[href]").unwrap() {
+            if event.button() == 0
+                && !event.ctrl_key()
+                && !event.shift_key()
+                && !event.alt_key()
+                && !event.meta_key()
+            {
+                event.prevent_default();
+                self.navigate(&link.get_attribute("href").unwrap());
+            }
+            return;
+        }
+        let Some(btn) = el.closest("button[data-action]:enabled").unwrap() else {
+            return;
+        };
+        let id = btn
+            .closest("[data-id]")
+            .unwrap()
+            .and_then(|node| node.get_attribute("data-id"))
+            .unwrap_or_default();
+        match btn.get_attribute("data-action").unwrap().as_str() {
+            "refresh" => self.refresh(),
+            "reset" => self.home.edit(None),
+            "edit" => self.home.edit(self.projects.iter().find(|p| p.id == id)),
+            action => {
+                if let Some(w) = &mut self.workspace {
+                    w.click(action, &id, self.generation);
+                }
+            }
+        }
+    }
+
+    fn submit(&mut self, form: &str) {
+        if let Some(w) = &mut self.workspace {
+            match form {
+                "dimensions" => w.dimensions(),
+                "address" => {
+                    w.navigate(&input("path").value());
+                }
+                "compose" => w.compose(self.generation),
+                _ => {}
+            }
+        } else if form == "register" {
+            self.home.submit(&self.projects, self.generation);
+        }
+    }
+
+    fn key(&mut self, event: KeyboardEvent) {
+        if event.is_composing() || event.key_code() == 229 {
+            return;
+        }
+        let Some(w) = &mut self.workspace else { return };
+        if event.key() == "Escape" {
+            w.cancel();
+        }
+        if event.key() == "Enter"
+            && (event.ctrl_key() || event.meta_key())
+            && event
+                .target()
+                .is_some_and(|t| t.is_instance_of::<web_sys::HtmlTextAreaElement>())
+        {
+            event.prevent_default();
+            w.compose(self.generation);
+        } else if event.key() == "Enter"
+            && w.can_finish_selection()
+            && !event.default_prevented()
+            && !event.repeat()
+            && !event.ctrl_key()
+            && !event.meta_key()
+            && !event.alt_key()
+            && !event.shift_key()
+            && !event.target().and_then(|t| t.dyn_into::<Element>().ok()).is_some_and(|el| {
+                el.closest("form, input, textarea, select, button, a[href], summary, [contenteditable], [role=button], [role=link], [role=textbox]")
+                    .unwrap()
+                    .is_some()
+            })
+        {
+            event.prevent_default();
+            w.finish_selection();
+        }
+    }
+}
+
+fn connect() {
+    let Ok(events) = EventSource::new("/api/events") else {
+        later(3000, connect);
+        return;
+    };
+    let refresh = Closure::<dyn Fn()>::new(|| with_app(App::refresh)).into_js_value();
+    events.set_onopen(Some(refresh.unchecked_ref()));
+    events.set_onmessage(Some(refresh.unchecked_ref()));
+    let error = Closure::<dyn Fn()>::new(|| {
+        with_app(|app| {
+            if app
+                .events
+                .as_ref()
+                .is_some_and(|s| s.ready_state() == EventSource::CLOSED)
+            {
+                app.events = None;
+                later(3000, connect);
+            }
+        })
+    })
+    .into_js_value();
+    events.set_onerror(Some(error.unchecked_ref()));
+    with_app(|app| app.events = Some(events));
+}
+
+#[wasm_bindgen(start)]
+pub fn start() {
+    let win = window();
+    listen(&win, "message", |event| {
+        with_workspace(|w| w.receive(event.unchecked_into()))
+    });
+    listen(&win, "keydown", |e| with_app(|a| a.key(e.unchecked_into())));
+    listen(&win, "click", |e| with_app(|a| a.click(e.unchecked_into())));
+    listen(&win, "submit", |event: Event| {
+        event.prevent_default();
+        if let Some(form) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) {
+            with_app(|app| app.submit(&form.id()));
+        }
+    });
+    listen(&win, "input", |e| {
+        if e.target()
+            .is_some_and(|t| t.is_instance_of::<web_sys::HtmlTextAreaElement>())
+        {
+            with_workspace(|w| w.compose_button());
+        }
+    });
+    listen(&q("header select"), "change", |e| {
+        let id = e
+            .target()
+            .unwrap()
+            .unchecked_into::<HtmlSelectElement>()
+            .value();
+        with_app(|app| {
+            app.navigate(&if id.is_empty() {
+                "/".to_owned()
+            } else {
+                api::project(&id)
+            })
+        });
+    });
+    listen(&win, "popstate", |_| {
+        with_app(|app| {
+            if app.loaded {
+                app.route();
+            }
+            app.refresh();
+        })
+    });
+    listen(&win, "online", |_| with_app(App::refresh));
+    listen(&document(), "visibilitychange", |_| {
+        if !document().hidden() {
+            with_app(App::refresh)
+        }
+    });
+    let timer = Closure::<dyn Fn()>::new(|| with_app(App::health));
+    win.set_interval_with_callback_and_timeout_and_arguments_0(
+        timer.as_ref().unchecked_ref(),
+        15000,
+    )
+    .unwrap();
+    timer.forget();
+    with_app(App::refresh);
+    connect();
+}

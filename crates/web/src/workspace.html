@@ -1,0 +1,82 @@
+<main class="workspace">
+  <div class="tools row">
+    <div class="row presets">
+      <button data-action="fit" title="맞춤"><svg class="icon" aria-hidden="true"><use href="#icon-maximize"/></svg></button>
+      <button data-action="desktop" title="데스크톱"><svg class="icon" aria-hidden="true"><use href="#icon-monitor"/></svg></button>
+      <button data-action="tablet" title="태블릿"><svg class="icon" aria-hidden="true"><use href="#icon-tablet"/></svg></button>
+      <button data-action="mobile" title="모바일"><svg class="icon" aria-hidden="true"><use href="#icon-smartphone"/></svg></button>
+    </div>
+    <form class="row dimensions" id="dimensions">
+      <input name="width" aria-label="너비" type="number" required min="240" max="4096">
+      ×
+      <input name="height" aria-label="높이" type="number" required min="200" max="4096">
+      <button title="크기 적용"><svg class="icon" aria-hidden="true"><use href="#icon-arrow-right"/></svg></button>
+    </form>
+    <span class="zoom"></span>
+    <button id="preview" data-action="preview" class="ml-auto" title="프로젝트 설정을 바꾸지 않고 전용 Chrome 창에서 열기">Chrome에서 연결</button>
+    <div class="row modes ml-auto">
+      <button data-action="browse"><svg class="icon" aria-hidden="true"><use href="#icon-mouse-pointer-2"/></svg>탐색</button>
+      <button data-action="select" disabled><svg class="icon" aria-hidden="true"><use href="#icon-message-square-plus"/></svg>댓글</button>
+    </div>
+    <button data-action="reload-app" aria-label="앱 새로고침" title="앱 새로고침"><svg class="icon" aria-hidden="true"><use href="#icon-rotate-cw"/></svg></button>
+  </div>
+  <div class="canvas">
+    <form class="row address" id="address">
+      <button type="button" title="미리보기 새로고침" aria-label="미리보기 새로고침" data-action="reload"><svg class="icon" aria-hidden="true"><use href="#icon-rotate-cw"/></svg></button>
+      <span class="origin"></span>
+      <input name="path" aria-label="미리보기 경로" value="/" autocomplete="off">
+      <button title="경로 이동"><svg class="icon" aria-hidden="true"><use href="#icon-arrow-right"/></svg></button>
+      <span class="connection" role="status">연결 중</span>
+    </form>
+    <p role="alert" id="path-error" hidden></p>
+    <p role="status" id="preview-status" hidden></p>
+    <p role="alert" id="connection-error" hidden></p>
+    <div class="stage">
+      <div class="viewport">
+        <iframe sandbox="allow-forms allow-scripts allow-same-origin allow-modals" referrerpolicy="no-referrer"></iframe>
+      </div>
+    </div>
+  </div>
+  <aside class="panel">
+    <div class="panelhead">
+      <h2>댓글 <sup>0</sup></h2>
+      <small class="truncate"></small>
+      <div class="row filters">
+        <button data-action="unresolved">미해결 <span></span></button>
+        <button data-action="resolved">해결 <span></span></button>
+        <button data-action="all">전체 <span></span></button>
+      </div>
+    </div>
+    <div class="notice" hidden>
+      <div role="status" aria-atomic="true">
+        <div class="row">
+          <svg class="icon" aria-hidden="true"><use href="#icon-scan"/></svg>
+          <strong></strong><span class="ml-auto"></span>
+        </div>
+        <p class="selection-error" hidden></p>
+      </div>
+      <p>클릭하거나 드래그하면 바로 선택됩니다.</p>
+      <p><b>Ctrl 또는 ⌘</b>를 누르고 클릭해 추가·해제하거나 드래그해 범위를 추가하세요.</p>
+      <p>선택을 마치려면 <b>Enter</b>를 누르세요.</p>
+      <div class="row flex-wrap mt-2">
+        <button data-action="cancel">취소 (Esc)</button>
+        <button class="primary ml-auto" data-action="finish-selection" disabled>댓글 작성</button>
+      </div>
+    </div>
+    <form class="compose" id="compose" hidden>
+      <div class="row">
+        <i></i>
+        <strong class="truncate"></strong>
+        <button type="button" class="ml-auto" title="취소" data-action="cancel"><svg class="icon" aria-hidden="true"><use href="#icon-x"/></svg></button>
+      </div>
+      <ol class="targets" aria-label="선택한 요소"></ol>
+      <textarea aria-label="댓글 내용" maxlength="4000" placeholder="어떻게 바꾸면 좋을까요?"></textarea>
+      <div class="row mt-2">
+        <small></small>
+        <button class="primary ml-auto"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg><span></span></button>
+      </div>
+    </form>
+    <p role="alert" hidden></p>
+    <div class="entries"></div>
+  </aside>
+</main>

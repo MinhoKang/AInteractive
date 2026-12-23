@@ -1,0 +1,26 @@
+{
+  "name": "ainteractive",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.3",
+  "engines": {
+    "node": "26.x"
+  },
+  "scripts": {
+    "dev": "target/debug/ai-server",
+    "desktop:mac": "bash scripts/desktop-mac.sh",
+    "fixtures": "pnpm --parallel --filter './fixtures/*' run dev",
+    "ai": "target/debug/ai",
+    "build": "nice -n 12 cargo +1.100.1 build -j1 -p ai-server -p ai -p ai-worker && nice -n 12 cargo +1.100.1 run -j1 -p xtask -- build-web",
+    "check": "nice -n 12 cargo +1.100.1 check --workspace -j1 && pnpm --filter './fixtures/*' --workspace-concurrency=1 run check",
+    "test": "nice -n 12 cargo +1.100.1 test --workspace -j1 -- --test-threads=1",
+    "e2e": "FIXTURE_SINGLE_PROCESS=1 node tests/rust-e2e.mjs",
+    "qa": "pnpm run e2e && node tests/rust-preview.mjs && FIXTURE_SINGLE_PROCESS=1 node tests/rust-style.mjs && python3 -B tests/compat/check_v1.py"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "^26",
+    "playwright": "1.65.1",
+    "typescript": "^6"
+  }
+}
