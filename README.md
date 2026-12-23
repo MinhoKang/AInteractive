@@ -154,6 +154,88 @@ AInteractive와 같은 상위 폴더에 있는 `nowz-new`를 `http://localhost:5
 
 워커는 등록한 루트의 `src/`에서 선택한 요소와 연결할 수 있는 UI 파일을 찾습니다. 한 번에 최대 16개 파일, 총 64,000바이트까지 읽습니다. 첫 수정 전에 대상 파일에 미커밋 변경이 있거나 작업 도중 원본이 달라지면 쓰기를 중단합니다. [지원 파일과 검토·복구 절차](docs/daemon.md)
 
+### 작동 방식
+
+아래는 여러 워커가 병렬로 작업하는 예시입니다. 실제 워커 수는 작업 범위와 동시 실행 한도에 따라 달라집니다.
+
+```mermaid
+flowchart TD
+    A["👤 사용자"] --> B["AInteractive<br/>실제 개발 화면"]
+    B --> C["수정할 요소 선택 및 댓글 작성"]
+    C --> D["화면 정보 + 컴포넌트 정보<br/>+ 사용자 요구사항"]
+
+    D --> E["🧠 오케스트레이터<br/>Codex"]
+    E --> F["작업 접수 및 서버 위임"]
+    F --> G["AInteractive 작업 스케줄러"]
+
+    G --> H["프로젝트별 모델 설정 확인"]
+    H --> I["AI 사용량 및 시스템 리소스 확인"]
+    I --> J{"작업 실행 가능?"}
+
+    J -->|리소스 부족 또는 실행 한도 초과| K["작업 대기열"]
+    K --> I
+
+    J -->|실행 가능| L["Herdr<br/>독립 리드 세션 실행"]
+
+    L --> M["📋 계획 리드<br/>요구사항 분석 및 작업 계획"]
+    M --> N["작업 분배 및 수정 파일 충돌 확인"]
+
+    N --> O{"워커 배정 방식"}
+    O -->|고정| P["지정 모델 선택"]
+    O -->|우선순위| Q["사용 가능한 모델 순차 선택"]
+    O -->|잔여량 우선| R["AI 사용량 기반 자동 선택"]
+
+    P --> S["Herdr<br/>독립 워커 세션 실행"]
+    Q --> S
+    R --> S
+
+    subgraph Workers["⚙️ 백그라운드 병렬 작업"]
+        direction LR
+        T["Codex 워커<br/>코드 수정 및 자체 검증"]
+        U["Gemini 워커<br/>코드 수정 및 자체 검증"]
+        V["추가 워커<br/>코드 수정 및 자체 검증"]
+    end
+
+    S --> T
+    S --> U
+    S --> V
+
+    T --> W["변경 내역 및 검증 결과 수집"]
+    U --> W
+    V --> W
+
+    W --> X["🔍 독립 검토 리드<br/>코드 리뷰 및 변경 결과 검증"]
+
+    X -->|추가 수정 필요| N
+    X -->|사용자 판단 필요| Y["🧠 오케스트레이터<br/>기존 대화로 질문 전달"]
+    M -->|요구사항 확인 필요| Y
+
+    Y --> Z["👤 사용자 답변"]
+    Z --> M
+
+    X -->|검증 통과| AA["🧠 오케스트레이터<br/>최종 결과 보고"]
+
+    AA --> AB["AInteractive<br/>수정 결과 및 변경 내역 표시"]
+    AB --> AC["👤 사용자 최종 검증"]
+
+    AC -->|추가 피드백| C
+    AC -->|해결| AD["✅ 작업 완료"]
+
+    classDef user fill:#17365D,stroke:#60A5FA,color:#DBEAFE
+    classDef orchestrator fill:#3B2463,stroke:#A78BFA,color:#EDE9FE
+    classDef lead fill:#10483C,stroke:#34D399,color:#D1FAE5
+    classDef worker fill:#153B50,stroke:#38BDF8,color:#E0F2FE
+    classDef scheduler fill:#493517,stroke:#FBBF24,color:#FEF3C7
+    classDef complete fill:#14532D,stroke:#4ADE80,color:#DCFCE7
+
+    class A,B,C,Z,AB,AC user
+    class E,F,Y,AA orchestrator
+    class L,M,N,X lead
+    class S,T,U,V,W worker
+    class G,H,I,J,K,O,P,Q,R scheduler
+    class AD complete
+```
+
 ## 실행 설정
 
 홈에서는 프로젝트 옆 **연필 버튼**을 누릅니다. 프로젝트 안에서는 댓글 패널 상단의 **프로젝트 설정**을 누르면 같은 실행 설정이 모달로 열립니다. 작성 중인 댓글과 미리보기를 유지한 채 **설정 저장**을 누르고 프로젝트 승인 코드를 입력할 수 있습니다.
