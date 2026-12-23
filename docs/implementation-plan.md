@@ -1,6 +1,6 @@
 # AInteractive Rust 구현과 검증 결과
 
-2026-12-22 화면 댓글 요구사항에 따라 서버·CLI·워커는 Rust 네이티브 실행 파일로, 관리 화면과 인스펙터는 Rust 기반 WebAssembly로 구현했다. [빌드와 실행](../README.md) · [관리 화면](evidence/rust-workspace.png)
+2026-12-22 화면 댓글 요구사항에 따라 서버·CLI·워커는 Rust 네이티브 실행 파일로, 관리 화면과 인스펙터는 Rust 기반 WebAssembly로 구현했다. [빌드와 실행](../README.md)
 
 ## 구성과 호환 범위
 
