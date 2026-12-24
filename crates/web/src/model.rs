@@ -86,7 +86,11 @@ impl Execution {
             .iter()
             .map(|w| agent_display(&w.agent))
             .collect();
-        let mut label = mode.to_owned();
+        let mut label = if self.orchestrator.agent == "gemini" {
+            format!("오케스트레이터 Gemini · {mode}")
+        } else {
+            mode.to_owned()
+        };
         if !agents.is_empty() {
             label.push_str(&format!(" · {}", agents.join(" / ")));
         }
@@ -170,6 +174,9 @@ pub fn default_gemini_model(catalog: Option<&AgentCatalog>) -> String {
                 || (name.contains("neon") && name.contains("high"))
         }) {
             return neon_high.id.clone();
+        }
+        if let Some(first) = gemini_models.into_iter().next() {
+            return first.id.clone();
         }
     }
     FALLBACK_GEMINI_MODEL.to_owned()
@@ -367,18 +374,18 @@ impl Status {
             .filter(|event| event.status == self)
             .map_or("", |event| event.message.as_str());
         Some(match self {
-            Self::Dispatched => "Codex 대화에서 작업 시작 회신을 기다리고 있습니다.",
+            Self::Dispatched => "연결된 대화에서 작업 시작 회신을 기다리고 있습니다.",
             Self::Uncertain if reason.contains("90초") => {
-                "90초 동안 시작 회신이 없습니다. 기존 Codex 대화에서 접수 여부를 확인하세요."
+                "90초 동안 시작 회신이 없습니다. 연결된 대화에서 접수 여부를 확인하세요."
             }
             Self::Uncertain if reason.contains("전달 명령") => {
-                "전달 명령에 실패했습니다. 기존 Codex 대화에서 접수 여부를 확인하세요."
+                "전달 명령에 실패했습니다. 연결된 대화에서 접수 여부를 확인하세요."
             }
             Self::Uncertain if reason.contains("Codex 대화 자동 재개에 실패했습니다.") => {
                 "Codex 대화 자동 재개에 실패했습니다. 기존 대화에서 접수 여부를 확인하세요."
             }
             Self::Uncertain => {
-                "기존 Codex 대화에서 접수 여부를 확인하세요. 자동으로 다시 보내지 않습니다."
+                "연결된 대화에서 접수 여부를 확인하세요. 자동으로 다시 보내지 않습니다."
             }
             Self::Failed if reason.contains("전달을 취소") => {
                 "미접수를 확인해 전달을 취소했습니다."

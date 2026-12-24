@@ -15,8 +15,7 @@ use web_sys::{Element, HtmlDialogElement, HtmlSelectElement};
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExecForm {
     pub original_execution: Option<Execution>,
-    pub orch_model: String,
-    pub orch_effort: String,
+    pub orchestrator: AgentConfig,
     pub lead: AgentConfig,
     pub max_leads: u8,
     pub max_workers_per_lead: u8,
@@ -66,11 +65,16 @@ impl ExecForm {
             lead: normalize(&exec.lead, None),
             max_leads: exec.max_leads,
             max_workers_per_lead: exec.max_workers_per_lead,
-            orch_model: exec.orchestrator.model.clone(),
-            orch_effort: exec.orchestrator.effort.clone(),
+            orchestrator: normalize(&exec.orchestrator, None),
             mode,
             workers,
         }
+    }
+
+    fn original_agent(&self) -> &str {
+        self.original_execution
+            .as_ref()
+            .map_or("codex", |e| &e.orchestrator.agent)
     }
 
     fn fixed_agent(&self) -> &'static str {
@@ -107,11 +111,7 @@ impl ExecForm {
             lead: normalize(&self.lead, gemini_catalog),
             max_leads: self.max_leads,
             max_workers_per_lead: self.max_workers_per_lead,
-            orchestrator: AgentConfig {
-                agent: "codex".into(),
-                model: self.orch_model.clone(),
-                effort: self.orch_effort.clone(),
-            },
+            orchestrator: normalize(&self.orchestrator, gemini_catalog),
             mode: self.mode.clone(),
             workers,
             backend: "herdr".into(),
@@ -124,6 +124,7 @@ pub struct Dashboard {
     pub editing: Option<String>,
     pub busy: bool,
     pub exec: ExecForm,
+    previous_thread: (String, String),
 }
 
 pub(crate) fn effort_label(effort: &str) -> String {
@@ -240,7 +241,7 @@ fn gemini_model_options(catalog: Option<&AgentCatalog>) -> Vec<(String, String)>
         .collect()
 }
 
-fn worker_default(agent: &str, agents: &AgentsState) -> AgentConfig {
+fn agent_default(agent: &str, agents: &AgentsState) -> AgentConfig {
     if agent == "gemini" {
         AgentConfig {
             agent: "gemini".into(),
@@ -257,17 +258,18 @@ pub fn settings() -> HtmlDialogElement {
 }
 
 impl Dashboard {
-    pub fn mount_execution(&self, agents: &AgentsState) {
+    pub fn mount_execution(&mut self, agents: &AgentsState) {
         q("#execution-fields").set_inner_html(include_str!("execution.html"));
         limit_options("maxLeads");
         limit_options("maxWorkersPerLead");
-        self.render_execution(agents);
+        self.sync_catalog(agents);
     }
 
     pub fn open_settings(&mut self, project: &Project, agents: &AgentsState) {
         if self.busy {
             return;
         }
+        self.previous_thread = Default::default();
         self.editing = Some(project.id.clone());
         self.exec = ExecForm::from_execution(project.execution.as_ref());
         self.mount_execution(agents);
@@ -346,6 +348,7 @@ impl Dashboard {
         if self.busy {
             return;
         }
+        self.previous_thread = Default::default();
         self.editing = p.map(|p| p.id.clone());
         let fields = p.map(|p| [&p.name, &p.origin, &p.root, &p.thread_name, &p.thread_id]);
         for (i, name) in ["name", "origin", "root", "threadName", "threadId"]
@@ -357,13 +360,23 @@ impl Dashboard {
         input("approvalCode").set_value("");
         self.exec = ExecForm::from_execution(p.and_then(|p| p.execution.as_ref()));
         self.form("");
-        self.render_execution(agents);
+        self.sync_catalog(agents);
         if p.is_some() {
             let _ = input("name").focus();
         }
     }
 
     pub fn sync_catalog(&mut self, agents: &AgentsState) {
+        if self.editing.is_none()
+            && self.exec.orchestrator.is_codex_default()
+            && document().get_element_by_id("register").is_some()
+            && input("threadId").value().is_empty()
+            && input("threadName").value().is_empty()
+            && !agents.agent("codex").is_some_and(|a| a.available)
+            && agents.agent("gemini").is_some_and(|a| a.available)
+        {
+            self.exec.orchestrator = agent_default("gemini", agents);
+        }
         self.render_execution(agents);
     }
 
@@ -386,7 +399,7 @@ impl Dashboard {
             self.exec.workers.push(AgentConfig::codex_default());
         }
         if self.exec.workers[0].agent != agent {
-            self.exec.workers[0] = worker_default(agent, agents);
+            self.exec.workers[0] = agent_default(agent, agents);
         }
         self.render_execution(agents);
     }
@@ -399,7 +412,7 @@ impl Dashboard {
         {
             return;
         }
-        self.exec.workers.push(worker_default(agent, agents));
+        self.exec.workers.push(agent_default(agent, agents));
         self.render_execution(agents);
     }
 
@@ -462,6 +475,22 @@ impl Dashboard {
             return;
         };
         match name.as_str() {
+            "orchAgent" => {
+                let agent = sel.value();
+                if agent == self.exec.orchestrator.agent
+                    || !matches!(agent.as_str(), "codex" | "gemini")
+                {
+                    return;
+                }
+                self.exec.orchestrator = agent_default(&agent, agents);
+                for (name, previous) in [
+                    ("threadName", &mut self.previous_thread.0),
+                    ("threadId", &mut self.previous_thread.1),
+                ] {
+                    let field = input(name);
+                    field.set_value(&std::mem::replace(previous, field.value()));
+                }
+            }
             "leadAgent" => {
                 self.exec.lead = match sel.value().as_str() {
                     "gemini" => AgentConfig::gemini_default(),
@@ -469,9 +498,17 @@ impl Dashboard {
                     _ => return,
                 }
             }
-            "leadModel" => {
-                self.exec.lead.model = sel.value();
-                self.exec.lead.effort.clear();
+            "orchModel" | "leadModel" => {
+                let config = if name == "orchModel" {
+                    &mut self.exec.orchestrator
+                } else {
+                    &mut self.exec.lead
+                };
+                config.model = sel.value();
+                config.effort.clear();
+            }
+            "orchEffort" if self.exec.orchestrator.agent == "codex" => {
+                self.exec.orchestrator.effort = sel.value()
             }
             "leadEffort" if self.exec.lead.agent == "codex" => self.exec.lead.effort = sel.value(),
             "maxLeads" | "maxWorkersPerLead" => {
@@ -485,8 +522,6 @@ impl Dashboard {
                 }
                 return;
             }
-            "orchModel" => self.exec.orch_model = sel.value(),
-            "orchEffort" => self.exec.orch_effort = sel.value(),
             _ => return,
         }
         self.render_execution(agents);
@@ -509,43 +544,63 @@ impl Dashboard {
         let codex_models = codex_model_options(codex_cat);
         let gemini_models = gemini_model_options(gemini_cat);
 
-        populate_select(
-            &select("orchModel"),
-            Some("세션 기본값 (상속)"),
-            &codex_models,
-            &self.exec.orch_model,
-        );
-        populate_select(
-            &select("orchEffort"),
-            Some("기본값 (상속)"),
-            &codex_effort_options(codex_cat, &self.exec.orch_model),
-            &self.exec.orch_effort,
-        );
-
-        let lead = &self.exec.lead;
-        let gemini = lead.agent == "gemini";
-        select("leadAgent").set_value(&lead.agent);
-        populate_select(
-            &select("leadModel"),
-            (!gemini).then_some("Codex 기본값"),
-            if gemini {
-                &gemini_models
-            } else {
-                &codex_models
-            },
-            &lead.model,
-        );
-        let effort = select("leadEffort");
-        effort.set_disabled(gemini);
-        if gemini {
-            populate_select(&effort, Some("모델에 포함"), &[], "");
-        } else {
+        let orch = &self.exec.orchestrator;
+        let picker = select("orchAgent");
+        picker.set_text_content(None);
+        for agent in ["codex", "gemini"] {
+            let available = agents.agent(agent).is_some_and(|a| a.available);
+            let saved = self.editing.is_some() && agent == self.exec.original_agent();
+            if available || agent == orch.agent || saved {
+                let mut label = agent_display(agent).to_owned();
+                if !available && agents.data.is_some() {
+                    label.push_str(" (미연결)");
+                }
+                let option = add(&picker, "option", "", &label);
+                attr(&option, "value", agent);
+                flag(&option, "disabled", !available && !saved);
+            }
+        }
+        picker.set_value(&orch.agent);
+        let show_thread = document().get_element_by_id("register").is_some()
+            || orch.agent != self.exec.original_agent();
+        hide("#thread-fields", !show_thread);
+        for (key, label) in [("name", "제목"), ("id", "ID")] {
+            q(&format!("#thread-{key}-label")).set_text_content(Some(&format!(
+                "{} 대화 {label}",
+                agent_display(&orch.agent)
+            )));
+        }
+        for name in ["threadName", "threadId"] {
+            input(name).set_disabled(!show_thread);
+        }
+        select("leadAgent").set_value(&self.exec.lead.agent);
+        for (prefix, config, model_label, effort_label) in [
+            ("orch", orch, "세션 기본값 (상속)", "기본값 (상속)"),
+            ("lead", &self.exec.lead, "Codex 기본값", "기본값"),
+        ] {
+            let gemini = config.agent == "gemini";
             populate_select(
-                &effort,
-                Some("기본값"),
-                &codex_effort_options(codex_cat, &lead.model),
-                &lead.effort,
+                &select(&format!("{prefix}Model")),
+                (!gemini).then_some(model_label),
+                if gemini {
+                    &gemini_models
+                } else {
+                    &codex_models
+                },
+                &config.model,
             );
+            let effort = select(&format!("{prefix}Effort"));
+            effort.set_disabled(gemini);
+            if gemini {
+                populate_select(&effort, Some("모델에 포함"), &[], "");
+            } else {
+                populate_select(
+                    &effort,
+                    Some(effort_label),
+                    &codex_effort_options(codex_cat, &config.model),
+                    &config.effort,
+                );
+            }
         }
         select("maxLeads").set_value(&self.exec.max_leads.to_string());
         select("maxWorkersPerLead").set_value(&self.exec.max_workers_per_lead.to_string());
@@ -798,6 +853,7 @@ impl Dashboard {
         }
         let modal = document().get_element_by_id("settings").is_some();
         let id = self.editing.clone();
+        let get = |k| input(k).value().trim().to_owned();
         let mut data = if modal {
             let Some(project) = projects.iter().find(|p| Some(&p.id) == id.as_ref()) else {
                 return;
@@ -810,17 +866,18 @@ impl Dashboard {
             }
             json!({})
         } else {
-            let get = |k| input(k).value().trim().to_owned();
             let origin = get("origin");
             json!({
                 "name": get("name"),
                 "origin": origin.strip_suffix('/').unwrap_or(&origin),
                 "root": get("root"),
-                "threadName": get("threadName"),
-                "threadId": get("threadId"),
             })
         };
         let exec = self.exec.to_execution(agents.agent("gemini"));
+        if !modal || exec.orchestrator.agent != self.exec.original_agent() {
+            data["threadName"] = json!(get("threadName"));
+            data["threadId"] = json!(get("threadId"));
+        }
         if modal || self.exec.original_execution.is_some() || !exec.is_default() {
             data["execution"] = json!(exec);
         }
@@ -857,10 +914,11 @@ impl Dashboard {
                     Ok(p) if modal => {
                         app.home.busy = false;
                         if let Some(w) = &mut app.workspace {
-                            w.project.execution = p.execution.clone();
+                            w.project = p.clone();
+                            w.labels();
                         }
                         if let Some(item) = app.projects.iter_mut().find(|item| item.id == p.id) {
-                            item.execution = p.execution;
+                            *item = p;
                         }
                         settings().close();
                         app.refresh();
@@ -888,6 +946,24 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_orchestrator_roundtrips_without_changing_lead_or_workers() {
+        let mut form = ExecForm::default();
+        form.orchestrator = AgentConfig {
+            agent: "gemini".into(),
+            model: "gemini-4-neon-medium".into(),
+            effort: "high".into(),
+        };
+        let saved = form.to_execution(None);
+        assert_eq!(saved.orchestrator.effort, "");
+        assert_eq!(saved.lead, AgentConfig::codex_default());
+        assert_eq!(saved.workers, vec![AgentConfig::codex_default()]);
+        assert_eq!(
+            ExecForm::from_execution(Some(&saved)).to_execution(None),
+            saved
+        );
+    }
 
     #[test]
     fn codex_lead_is_inherited_until_gemini_is_selected() {

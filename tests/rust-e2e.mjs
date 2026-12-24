@@ -133,7 +133,7 @@ function startServer() {
   const bin = join(home, "bin");
   mkdirSync(bin, { mode: 0o700 });
   const fake = new URL("./fixtures/rust-codex.mjs", import.meta.url);
-  for (const tool of ["codex", "hc"]) {
+  for (const tool of ["codex", "hc", "agy"]) {
     writeFileSync(
       join(bin, tool),
       `#!${process.execPath}\nimport(${JSON.stringify(fake.href)}).catch(() => process.exit(1));\n`,
@@ -321,6 +321,7 @@ async function smoke() {
     ],
   });
   const catalogSnapshots = [makeCatalog(40, 85), makeCatalog(25, 75)];
+  if (!captureSettings) catalogSnapshots[0].agents[1].available = false;
   let agentCatalogCalls = 0;
   let waitingProject;
   let captureProject;
@@ -398,10 +399,13 @@ async function smoke() {
   await expect(agentStatus).toContainText("잔여 40%");
   await expect(agentStatus).toContainText("잔여 85%");
   assert.equal(agentCatalogCalls, 1);
+  const orchAgent = page.locator('select[name="orchAgent"]');
+  if (!captureSettings) await expect(orchAgent.locator('[value=gemini]')).toHaveCount(0);
   await page.locator("#refresh-agents").click();
   await expect(agentStatus).toContainText("잔여 25%");
   await expect(agentStatus).toContainText("잔여 75%");
   assert.equal(agentCatalogCalls, 2);
+  await expect(orchAgent.locator('[value=gemini]')).toHaveCount(1);
   const switcher = page.getByLabel("프로젝트 전환");
   const frame = page.frameLocator("iframe");
   const dialog = frame.getByRole("dialog", { name: "메시지 전달" });
@@ -461,6 +465,12 @@ async function smoke() {
         'button[data-action="add-worker"][data-agent="gemini"]',
       );
 
+      await orchAgent.selectOption("gemini");
+      await expect(page.getByLabel("Gemini 대화 ID")).toHaveValue("");
+      await expect(orchModel).toHaveValue("gemini-4-neon-high");
+      await expect(orchEffort).toBeDisabled();
+      await orchAgent.selectOption("codex");
+      await expect(page.getByLabel("Codex 대화 ID")).toHaveValue(p.threadId);
       await orchModel.selectOption("gpt-5.3-codex");
       await expect(orchEffort.locator('option[value="xhigh"]')).toHaveCount(1);
       await orchEffort.selectOption("xhigh");
@@ -703,6 +713,14 @@ async function smoke() {
       await expect(page.getByLabel("댓글 내용")).toHaveValue(p.body);
       await openSettings.click();
       await expect(field("leadModel")).toHaveValue("");
+      await orchAgent.selectOption("gemini");
+      await expect(field("orchEffort")).toBeDisabled();
+      await expect(field("leadAgent")).toHaveValue("codex");
+      p.threadId = randomUUID();
+      p.threadName = p.name + " Gemini 감독";
+      p.orchestrator = { agent: "gemini", model: "gemini-4-neon-high", effort: "" };
+      await settings.getByLabel("Gemini 대화 제목").fill(p.threadName);
+      await settings.getByLabel("Gemini 대화 ID").fill(p.threadId);
       await field("leadAgent").selectOption("gemini");
       await expect(field("leadModel")).toHaveValue("gemini-4-neon-high");
       await expect(field("leadEffort")).toBeDisabled();
@@ -728,12 +746,14 @@ async function smoke() {
         save.click(),
       ]);
       assert(patch.ok());
-      assert.deepEqual(Object.keys(patch.request().postDataJSON()).sort(), ["approvalCode", "execution"]);
+      assert.deepEqual(Object.keys(patch.request().postDataJSON()).sort(), ["approvalCode", "execution", "threadId", "threadName"]);
       await expect(settings).toBeHidden();
       p.lead = { agent: "gemini", model: "gemini-4-neon-medium", effort: "" };
       const updated = (await get("/api/projects")).find((item) => item.id === p.id);
+      assert.equal(updated.threadId, p.threadId);
+      await expect(page.getByText("Gemini · " + p.threadName, { exact: true })).toBeVisible();
       assert.deepEqual(updated.execution, {
-        orchestrator: defaultLead, lead: p.lead, maxLeads: 8, maxWorkersPerLead: 2,
+        orchestrator: p.orchestrator, lead: p.lead, maxLeads: 8, maxWorkersPerLead: 2,
         mode: "usage", backend: "herdr",
         workers: [
           { agent: "gemini", model: "gemini-4-neon-high", effort: "" },
@@ -741,6 +761,8 @@ async function smoke() {
         ],
       });
       await openSettings.click();
+      await expect(orchAgent).toHaveValue("gemini");
+      await expect(field("orchModel")).toHaveValue(p.orchestrator.model);
       await expect(field("leadAgent")).toHaveValue("gemini");
       await expect(field("leadModel")).toHaveValue(p.lead.model);
       await expect(field("maxLeads")).toHaveValue("8");

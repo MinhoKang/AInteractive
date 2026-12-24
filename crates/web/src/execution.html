@@ -12,6 +12,7 @@
   .exec-dot.ok { background: #009969; }
   .exec-chip small { margin-top: 3px; font-size: 11px; line-height: 1.4; white-space: normal; }
   .exec-status-msg { grid-column: 1 / -1; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 12px; color: var(--muted); }
+  #thread-fields { display: grid; gap: 8px; }
   .exec-sub { margin-top: 14px; }
   .exec-sub-title { font-size: 12px; font-weight: 650; color: var(--muted); margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .exec-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -45,10 +46,15 @@
   <div id="agent-status" class="exec-status" aria-live="polite"></div>
 
   <div class="exec-sub">
-    <div class="exec-sub-title"><span>오케스트레이터 (Codex)</span></div>
-    <div class="exec-grid">
+    <div class="exec-sub-title">오케스트레이터</div>
+    <label>오케스트레이터 에이전트<select name="orchAgent"></select></label>
+    <div class="exec-grid mt-2">
       <label>모델<select name="orchModel"></select></label>
       <label>추론 강도<select name="orchEffort"></select></label>
+    </div>
+    <div id="thread-fields" class="mt-2">
+      <label><span id="thread-name-label">대화 제목</span><input name="threadName" required pattern=".*\S.*" placeholder="디자인 피드백" autocomplete="off"></label>
+      <label><span id="thread-id-label">대화 ID</span><input name="threadId" required pattern=".*\S.*" placeholder="기존 대화의 고유 ID" autocomplete="off"></label>
     </div>
   </div>
 

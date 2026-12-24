@@ -8,7 +8,7 @@ use std::{
     fs::Metadata,
     io::{self, Read, Write},
     os::unix::{
-        fs::{FileTypeExt, MetadataExt, PermissionsExt},
+        fs::{FileTypeExt, MetadataExt},
         net::UnixStream,
     },
     path::{Path, PathBuf},
@@ -584,33 +584,9 @@ fn collect_codex_from_socket(socket_path: &Path, timeout: Duration) -> AgentCata
     }
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-}
-
-pub(crate) fn find_agy_binary() -> Option<PathBuf> {
-    if let Some(paths) = env::var_os("PATH") {
-        for dir in env::split_paths(&paths) {
-            if !dir.is_absolute() {
-                continue;
-            }
-            let candidate = dir.join("agy");
-            if is_executable_file(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-    if let Some(home) = env::home_dir()
-        && home.is_absolute()
-    {
-        let candidate = home.join(".local/bin/agy");
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
+#[path = "../../agy.rs"]
+mod agy;
+pub(crate) use agy::find_agy_binary;
 
 fn run_bounded(bin: &Path, args: &[&str], timeout: Duration) -> Result<String> {
     let deadline = Instant::now() + timeout;
@@ -757,7 +733,7 @@ mod tests {
     use std::{
         fs::{self, Permissions},
         io::ErrorKind,
-        os::unix::net::UnixListener,
+        os::unix::{fs::PermissionsExt, net::UnixListener},
     };
 
     #[test]

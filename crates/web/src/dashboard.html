@@ -5,7 +5,7 @@
     <div id="intro">
       <h1>화면을 짚고,<br> <em>댓글로</em> 이야기하세요.</h1>
       <p class="intro">실제 개발 화면에서 요소를 선택해 의견을 남기세요.<br>
-        워커가 코드를 수정하면 연결한 Codex 대화에서 변경 내용을 검토해요.<br>
+        워커가 코드를 수정하면 리드가 변경 내용을 검토해요.<br>
         검토와 검증이 끝난 결과를 같은 위치에서 바로 확인할 수 있어요.</p>
       <div class="example" aria-label="화면 댓글 예시">
         <span>사용 예시</span>
@@ -37,9 +37,6 @@
       <label>프로젝트 이름<input name="name" required pattern=".*\S.*" placeholder="예시 프로젝트" autocomplete="off"></label>
       <label>개발 서버 주소<input name="origin" type="url" required placeholder="http://localhost:4312" autocomplete="off"></label>
       <label>로컬 저장소 경로<input name="root" required pattern=".*\S.*" placeholder="/Users/me/projects/example" autocomplete="off"></label>
-      <label>Codex 대화 제목<input name="threadName" required pattern=".*\S.*" placeholder="디자인 피드백" autocomplete="off"></label>
-      <label>Codex 대화 ID<input name="threadId" required pattern=".*\S.*" placeholder="기존 대화의 고유 ID" autocomplete="off"></label>
-
       <div id="execution-fields"></div>
     </fieldset>
     <p role="alert" hidden></p>

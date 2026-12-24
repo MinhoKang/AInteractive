@@ -136,10 +136,7 @@ fn validate_execution(v: &Value, version: u8) -> Result<()> {
         }
     }
     validate_agent_spec(&obj["orchestrator"])?;
-    ensure!(
-        obj["orchestrator"]["agent"] == "codex" && obj["backend"] == "herdr",
-        "지원하지 않는 실행 백엔드 또는 오케스트레이터"
-    );
+    ensure!(obj["backend"] == "herdr", "지원하지 않는 실행 백엔드");
     let mode = obj["mode"].as_str().context("실행 모드 오류")?;
     ensure!(
         matches!(mode, "fixed" | "priority" | "usage"),

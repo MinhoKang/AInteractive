@@ -1,7 +1,7 @@
 # 댓글별 수정·검증 인수 시험 (이전 TypeScript v1 기록)
 
 > [!NOTE]
-> 아래 TypeScript/Fastify v1 실행 결과는 과거 기록입니다. 현재 Rust 버전은 [빌드](../README.md#빌드와-실행) 후 `pnpm run qa`로 다음 시험을 순서대로 실행합니다.
+> 아래 TypeScript/Fastify v1 실행 결과는 과거 기록입니다. 현재 Rust 버전은 [빌드](i18n/README.ko.md#빌드와-실행) 후 `pnpm run qa`로 다음 시험을 순서대로 실행합니다.
 >
 > - 브라우저 인수 시험은 `FIXTURE_SINGLE_PROCESS=1 node tests/rust-e2e.mjs`를 사용합니다.
 > - v3·v2 격리 통합 시험은 `node tests/rust-workflow.mjs`를 사용합니다.

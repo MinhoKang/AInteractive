@@ -68,6 +68,7 @@ impl Store {
                  JOIN projects p ON p.id=t.projectId
                  WHERE d.state='ready' AND d.retry_at<=? AND t.digest IS NOT NULL
                    AND json_extract(p.data,'$.threadId')=json_extract(t.snapshot,'$.threadId')
+                   AND coalesce(json_extract(p.data,'$.execution.orchestrator.agent'),'codex')=coalesce(json_extract(t.snapshot,'$.execution.orchestrator.agent'),'codex')
                  ORDER BY d.rowid LIMIT 1",
                     [now()],
                     |r| {
@@ -395,7 +396,8 @@ impl Store {
             )?);
             queue.extend(self.rows("SELECT json_object('projectId',t.projectId,'annotationId',t.id,'role','supervisor','reason',
                 CASE WHEN d.state='unknown' THEN '대화 알림 전달 여부가 불명확합니다. 대화를 확인하세요.'
-                     WHEN json_extract(p.data,'$.threadId')<>json_extract(t.snapshot,'$.threadId') THEN '연결 대화 변경으로 알림을 보류했습니다.'
+                     WHEN json_extract(p.data,'$.threadId')<>json_extract(t.snapshot,'$.threadId')
+                       OR coalesce(json_extract(p.data,'$.execution.orchestrator.agent'),'codex')<>coalesce(json_extract(t.snapshot,'$.execution.orchestrator.agent'),'codex') THEN '연결 대화 변경으로 알림을 보류했습니다.'
                      ELSE '기존 대화에 알림 전달 대기' END)
                 FROM deliveries d JOIN tasks t ON d.task=t.id AND d.attempt=t.attempt AND d.status=t.status
                 JOIN projects p ON p.id=t.projectId WHERE d.state IN ('ready','unknown','busy') ORDER BY d.rowid",[])?);

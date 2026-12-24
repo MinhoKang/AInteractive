@@ -94,7 +94,7 @@ impl Workspace {
                 if a.terminal_id.is_none() =>
             {
                 let Some(event) = a.events.last() else { return };
-                if !window().confirm_with_message("Codex 대화에서 이 댓글이 접수되지 않은 것을 확인했나요?\n전달을 취소하면 이번 요청은 더 이상 접수할 수 없습니다. 다시 보내려면 취소 후 재시도를 눌러 주세요.").unwrap_or(false) {return;}
+                if !window().confirm_with_message("연결된 대화에서 이 댓글이 접수되지 않은 것을 확인했나요?\n전달을 취소하면 이번 요청은 더 이상 접수할 수 없습니다. 다시 보내려면 취소 후 재시도를 눌러 주세요.").unwrap_or(false) {return;}
                 Some(json!({"confirmed":true,"lastEventId":event.id}))
             }
             _ => return,
@@ -396,14 +396,14 @@ impl Workspace {
         button(&row, "focus", "crosshair", "대상 보기", blocked);
         button(&row, "attach", "scan", "재선택", blocked || self.busy);
         if a.status == Status::NeedsInput {
-            add(&el, "p", "", "연결된 Codex 대화에서 질문에 답해 주세요.");
+            add(&el, "p", "", "연결된 대화에서 질문에 답해 주세요.");
         }
         if matches!(a.status, Status::Dispatched | Status::Uncertain) && a.terminal_id.is_none() {
             add(
                 &el,
                 "p",
                 "",
-                "연결된 Codex 대화에서 이 댓글이 접수되지 않았는지 확인한 뒤에만 전달을 취소하세요.",
+                "연결된 대화에서 이 댓글이 접수되지 않았는지 확인한 뒤에만 전달을 취소하세요.",
             );
             button(
                 &el,

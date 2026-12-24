@@ -164,8 +164,7 @@ pub fn execution(v: &Value) -> Result<()> {
     }
     agent(&v["orchestrator"])?;
     let workers = v["workers"].as_array().ok_or(INVALID)?;
-    if v["orchestrator"]["agent"] != "codex"
-        || v["backend"] != "herdr"
+    if v["backend"] != "herdr"
         || !matches!(v["mode"].as_str(), Some("fixed" | "priority" | "usage"))
         || !(1..=8).contains(&workers.len())
         || (v["mode"] == "fixed" && workers.len() != 1)
@@ -232,7 +231,7 @@ pub fn project(body: &Value, previous: Option<&Value>, ports: Ports) -> Result<V
     p.as_object_mut().ok_or(INVALID)?.extend(changes.clone());
     let thread = string(&p["threadId"], 120)?;
     if !valid_uuid(thread) {
-        return Err(Error(400, "기존 Codex 대화의 UUID를 입력하세요."));
+        return Err(Error(400, "선택한 에이전트의 기존 대화 UUID를 입력하세요."));
     }
     let origin = string(&p["origin"], 120)?;
     let origin = origin.strip_suffix('/').unwrap_or(origin);

@@ -535,10 +535,7 @@ fn queue_message_quotes_comment_and_keeps_credentials_private() {
     let id = input["id"].as_str().unwrap();
     s.enqueue(&p, &input).unwrap();
     let w = claim(&s);
-    let argv = dispatch::prepare(&c, &w).unwrap();
-    assert_eq!(&argv[..4], ["queue", "--thread", THREAD, "--message"]);
-    assert_eq!(&argv[5..], ["--resume"]);
-    let msg = &argv[4];
+    let msg = dispatch::prepare(&c, &w).unwrap();
     let lines: Vec<_> = msg.lines().collect();
     assert_eq!(lines.len(), 7);
     let quoted = lines[0].strip_prefix("사용자 댓글 · ").unwrap();
@@ -940,7 +937,15 @@ fn execution_validation_snapshot_and_retry() {
         ("/execution/workers", json!([gemini, default_gemini])),
         ("/execution/mode", json!("fixed")),
         ("/execution/mode", json!("random")),
-        ("/execution/orchestrator/agent", json!("gemini")),
+        ("/execution/orchestrator/agent", json!("unknown")),
+        (
+            "/execution/orchestrator",
+            json!({"agent":"gemini","model":"gpt-5","effort":""}),
+        ),
+        (
+            "/execution/orchestrator",
+            json!({"agent":"gemini","model":"","effort":"high"}),
+        ),
         ("/execution/backend", json!("bash")),
         ("/execution/workers/0/model", json!("--help")),
         ("/execution/workers/0/model", json!("gpt-5.4")),
@@ -1238,6 +1243,37 @@ mod scheduler {
     }
 
     #[test]
+    fn gemini_requires_its_own_conversation_and_keeps_questions_on_the_snapshot() {
+        let (_dir, c) = fixture();
+        let s = Store::open(&c.home, PORTS).unwrap();
+        let p = register(&s, &c);
+        let mut execution = validation::settings(&project(&c)).unwrap();
+        execution["orchestrator"] = json!({"agent":"gemini","model":"gemini-test","effort":""});
+        let mut patch = json!({"execution":execution});
+        assert_eq!(s.configure(&patch, Some(&p)).unwrap_err().0, 400);
+        patch["threadId"] = json!(Uuid::new_v4().to_string());
+        s.configure(&patch, Some(&p)).unwrap();
+        let w = submit(&s, &p);
+        assert_eq!(
+            s.configure(&json!({"threadId":THREAD}), Some(&p))
+                .unwrap_err()
+                .0,
+            409
+        );
+        let message = dispatch::prepare(&c, &w).unwrap();
+        assert!(message.contains("DELEGATE") && !message.contains(&w.token));
+        let job = next(&s);
+        assert_eq!(job.request["execution"], execution);
+        s.complete(&job, Ok(json!({"question":"어떤 색인가요?"})))
+            .unwrap();
+        let notice = s.claim_notice().unwrap().unwrap();
+        assert_eq!(notice.project, w.project);
+        let message = dispatch::notice(&c, &notice).unwrap();
+        assert!(message.contains("어떤 색인가요?") && message.contains("\"answer\""));
+        assert!(!message.contains(&w.token));
+    }
+
+    #[test]
     fn siblings_drain_before_question_and_answer_resumes_correct_phase() {
         let (_dir, c) = fixture();
         files(&c, &["src/a.ts", "src/b.ts", "src/c.ts"]);
@@ -1275,7 +1311,7 @@ mod scheduler {
         s.complete(&b, Ok(edited("src/b.ts", "passed"))).unwrap();
         assert_eq!(s.get(&a.task).unwrap()["status"], "needs_input");
         let notice = s.claim_notice().unwrap().unwrap();
-        let message = &dispatch::notice(&c, &notice).unwrap()[4];
+        let message = &dispatch::notice(&c, &notice).unwrap();
         assert!(
             message.contains("\"answer\"")
                 && !message.contains("claim")
@@ -1307,7 +1343,7 @@ mod scheduler {
         let notice = s.claim_notice().unwrap().unwrap();
         assert_eq!(notice.annotation["status"], "review_required");
         assert_eq!(notice.annotation["terminalId"], edit.name());
-        assert!(!dispatch::notice(&c, &notice).unwrap()[4].contains("answer"));
+        assert!(!dispatch::notice(&c, &notice).unwrap().contains("answer"));
     }
 
     #[test]

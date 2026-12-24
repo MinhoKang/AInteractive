@@ -16,6 +16,11 @@ pub use scheduler::Job;
 
 const ACTIVE: &str = "('dispatched','uncertain','in_progress','needs_input','verifying')";
 const MISSING: Error = Error(404, "댓글을 찾을 수 없습니다.");
+fn orchestrator(project: &Value) -> &str {
+    project["execution"]["orchestrator"]["agent"]
+        .as_str()
+        .unwrap_or("codex")
+}
 fn hash(s: &str) -> String {
     format!("{:x}", Sha256::digest(s))
 }
@@ -272,6 +277,12 @@ impl Store {
                     "댓글이 있는 프로젝트의 경로나 출처를 바꾸려면 새 프로젝트를 등록하세요.",
                 ));
             }
+            if orchestrator(&old) != orchestrator(&p) && old["threadId"] == p["threadId"] {
+                return Err(Error(
+                    400,
+                    "오케스트레이터를 변경할 때는 해당 에이전트의 대화 ID를 입력하세요.",
+                ));
+            }
             if old["threadId"] != p["threadId"] && self.0.prepare(
                 "SELECT 1 FROM tasks WHERE projectId=? AND status NOT IN ('failed','resolved')"
             )?.exists([id])? {
@@ -361,10 +372,9 @@ impl Store {
         Ok(a)
     }
     fn same_thread(&self, a: &Value, project: &Value) -> Result<bool> {
-        Ok(
-            self.project(a["projectId"].as_str().ok_or(INTERNAL)?)?["threadId"]
-                == project["threadId"],
-        )
+        let current = self.project(a["projectId"].as_str().ok_or(INTERNAL)?)?;
+        Ok(current["threadId"] == project["threadId"]
+            && orchestrator(&current) == orchestrator(project))
     }
     pub fn claim(&self) -> Result<Claim> {
         self.transaction(|s| {

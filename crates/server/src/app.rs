@@ -166,6 +166,19 @@ impl App {
                     let timer = self.watch_claim(id.to_owned(), work.attempt);
                     self.updates.send_replace(());
                     let reason = match send(&self.config, &work).await {
+                        Ok(dispatch::Delivery::Delegate) => {
+                            timer.abort();
+                            let auth = format!("Bearer {}", work.token);
+                            if self
+                                .store()?
+                                .transaction(|s| s.delegate(id, &auth, &json!({})))
+                                .is_ok()
+                            {
+                                self.updates.send_replace(());
+                                continue;
+                            }
+                            "위임을 확인할 수 없습니다. 연결된 대화에서 접수 여부를 확인하세요."
+                        }
                         Ok(dispatch::Delivery::Queued) => continue,
                         Ok(dispatch::Delivery::ResumeFailed) => RESUME_FAILED,
                         Ok(dispatch::Delivery::Busy) if work.annotation["workflowVersion"] == 3 => {

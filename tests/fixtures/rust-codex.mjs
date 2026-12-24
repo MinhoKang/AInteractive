@@ -18,6 +18,7 @@ if (tool === "hc" && args.join(" ") === "ls --json") {
   console.log("[]");
   process.exit(0);
 }
+if (tool === "agy" && ["models", "usage"].includes(args[0])) process.exit(1);
 const read = (path) => JSON.parse(readFileSync(join(home, path), "utf8"));
 const expected = read("expected.json");
 const write = (path, data) =>
@@ -89,6 +90,41 @@ if (tool === "hc") {
   process.exit(0);
 }
 
+if (tool === "agy") {
+  const flag = (key) => args[args.indexOf(key) + 1];
+  assert.equal(flag("--conversation"), expected.threadId);
+  assert.equal(flag("--model"), expected.orchestrator.model);
+  assert.equal(flag("--input-format"), "stream-json");
+  assert.equal(flag("--output-format"), "stream-json");
+  assert(args.includes("--sandbox") && args.includes("--disable-slash-commands"));
+  assert(JSON.parse(flag("--settings")).permissions.deny.includes("command(*)"));
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const { message: { content } } = JSON.parse(Buffer.concat(chunks).toString());
+  const [, ref] = /^AInteractive 작업 ([a-f0-9-]{36}\.1)/.exec(content);
+  const auth = read(join("tasks", ref, "auth.json"));
+  assert.equal(auth.projectId, expected.id);
+  assert(!content.includes(auth.token));
+  const notice = content.startsWith("AInteractive 작업 " + ref + " 상태 알림");
+  if (notice) {
+    const report = JSON.parse(content.split("\n")[1]);
+    assert.equal(report.status, "review_required");
+    assert.deepEqual(report.files, files);
+    assert.deepEqual(report.checks, checks);
+    write(join(home, auth.id + ".notice"), report.status);
+  } else {
+    assert(content.includes("DELEGATE"));
+    assert(content.endsWith(JSON.stringify(expected.body)));
+  }
+  const conversation_id = expected.threadId;
+  console.log(JSON.stringify({ event: "init", conversation_id, init: { model: flag("--model") } }));
+  console.log(JSON.stringify({ event: "result", result: {
+    conversation_id, status: "SUCCESS", response: notice ? "검토 완료" : "DELEGATE",
+  } }));
+  process.exit(0);
+}
+
+assert(!expected.orchestrator);
 assert.equal(tool, "codex");
 const message = args[4];
 assert.deepEqual(args, [

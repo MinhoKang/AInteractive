@@ -133,7 +133,12 @@ impl Workspace {
             .set_title(&format!("{} 미리보기", self.project.name));
         let el = q(".panelhead small");
         attr(&el, "title", &self.project.thread_name);
-        el.set_text_content(Some(&format!("Codex · {}", self.project.thread_name)));
+        let agent = self
+            .project
+            .execution
+            .as_ref()
+            .map_or("Codex", |e| agent_display(&e.orchestrator.agent));
+        el.set_text_content(Some(&format!("{agent} · {}", self.project.thread_name)));
     }
 
     fn resize(&self) {
