@@ -13,10 +13,10 @@ js-sys = "=0.3.107"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 web-sys = { version = "=0.3.107", features = [
-  "AbortSignal", "Crypto", "Document", "Element", "Event", "EventSource",
+  "AbortSignal", "Crypto", "Document", "DomRect", "Element", "Event", "EventInit", "EventSource",
   "EventTarget", "Headers", "History", "HtmlDialogElement", "HtmlElement", "HtmlIFrameElement",
   "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement", "KeyboardEvent",
-  "Location", "MessageEvent", "MouseEvent", "Node", "RequestCredentials",
+  "Location", "MessageEvent", "MouseEvent", "Node", "NodeList", "RequestCredentials",
   "RequestInit", "RequestMode", "RequestRedirect", "ResizeObserver", "Response",
   "ScrollIntoViewOptions", "ScrollLogicalPosition", "Url", "Window"
 ] }

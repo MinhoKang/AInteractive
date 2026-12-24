@@ -1,49 +1,16 @@
 <main class="dashboard">
-  <section>
-    <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#icon-boxes"/></svg>내 작업 공간</p>
-    <section id="scheduler" aria-label="전체 실행 현황"></section>
-    <div id="intro">
-      <h1>화면을 짚고,<br> <em>댓글로</em> 이야기하세요.</h1>
-      <p class="intro">실제 개발 화면에서 요소를 선택해 의견을 남기세요.<br>
-        워커가 코드를 수정하면 리드가 변경 내용을 검토해요.<br>
-        검토와 검증이 끝난 결과를 같은 위치에서 바로 확인할 수 있어요.</p>
-      <div class="example" aria-label="화면 댓글 예시">
-        <span>사용 예시</span>
-        <div class="sample">
-          <small>● · ● · ●</small><b>메시지 전달</b>
-          <div>이름으로 검색 <i>1</i><svg class="icon" aria-hidden="true"><use href="#icon-mouse-pointer-2"/></svg></div>
-          <b>보내기</b>
-        </div>
-        <aside>
-          <small><svg class="icon" aria-hidden="true"><use href="#icon-message-square"/></svg>검색 입력창</small>
-          안내 문구를 조금 더 진하게 해 주세요.
-        </aside>
-      </div>
-    </div>
-    <div id="projects" hidden>
-      <h1>프로젝트 <sup></sup></h1>
-      <div id="list"></div>
-      <h2 class="mt-10 mb-3">최근 작업</h2>
-      <div id="recent"><p>불러오는 중…</p></div>
-    </div>
+  <div class="row">
+    <h1 class="grow">프로젝트</h1>
+    <button class="primary" data-action="register"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>프로젝트 등록</button>
+  </div>
+  <div id="intro" hidden>
+    <h2>첫 프로젝트를 연결하세요</h2>
+    <p>개발 서버와 저장소를 연결하면 화면에서 수정할 부분을 선택해 작업을 추가할 수 있습니다.</p>
+  </div>
+  <section id="projects" hidden>
+    <div class="project columns"><span>프로젝트 이름</span><span>오케스트레이터</span><span>남은 작업</span></div>
+    <div id="list"></div>
+    <h2>최근 작업</h2>
+    <div id="recent"><p>불러오는 중…</p></div>
   </section>
-  <form class="paper" id="register">
-    <div class="row">
-      <h2 class="grow">프로젝트 등록</h2>
-      <button type="button" data-action="reset" hidden>취소</button>
-    </div>
-    <p>로컬 개발 서버와 기존 대화를 연결합니다.</p>
-    <fieldset>
-      <label>프로젝트 이름<input name="name" required pattern=".*\S.*" placeholder="예시 프로젝트" autocomplete="off"></label>
-      <label>개발 서버 주소<input name="origin" type="url" required placeholder="http://localhost:4312" autocomplete="off"></label>
-      <label>로컬 저장소 경로<input name="root" required pattern=".*\S.*" placeholder="/Users/me/projects/example" autocomplete="off"></label>
-      <div id="execution-fields"></div>
-    </fieldset>
-    <p role="alert" hidden></p>
-    <button class="primary w-full mt-6">
-      <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>
-      <span>프로젝트 등록</span>
-      <svg class="icon ml-auto" aria-hidden="true"><use href="#icon-arrow-right"/></svg>
-    </button>
-  </form>
 </main>

@@ -1,6 +1,7 @@
 mod api;
 mod dashboard;
 mod dom;
+mod dropdown;
 mod model;
 mod panel;
 mod scheduler;
@@ -104,11 +105,13 @@ impl App {
                     } else {
                         ""
                     });
-                    q(&format!("#{key} small")).set_text_content(Some(match online {
+                    let label = match online {
                         Ok(true) => "연결됨",
                         Ok(false) => "미연결",
                         Err(_) => "확인 불가",
-                    }));
+                    };
+                    q(&format!("#{key} small")).set_text_content(Some(label));
+                    q(&format!("#scheduler-{key}")).set_text_content(Some(label));
                 }
                 app.health_error = result.err().unwrap_or_default();
                 app.error();
@@ -218,19 +221,19 @@ impl App {
             let ids: Vec<_> = self.projects.iter().map(|p| p.id.clone()).collect();
             spawn_local(async move {
                 let mut logs = Vec::new();
-                let mut failed = false;
+                let mut failed = Vec::new();
                 for id in ids {
                     if APP.with_borrow(|app| app.comments_request != request) {
                         return;
                     }
                     match api::comments(&id).await {
                         Ok(mut items) => logs.append(&mut items),
-                        Err(_) => failed = true,
+                        Err(_) => failed.push(id),
                     }
                 }
                 with_app(|app| {
                     if request == app.comments_request {
-                        Dashboard::recent(&app.projects, logs, failed);
+                        Dashboard::recent(&app.projects, logs, &failed);
                     }
                 });
             });
@@ -274,18 +277,20 @@ impl App {
                 w.labels();
             } else {
                 self.generation += 1;
+                settings().close();
                 self.home = Dashboard::default();
                 self.workspace = None;
                 self.workspace = Some(Workspace::mount(p));
             }
         } else {
             self.workspace = None;
+            q("#worktools").set_text_content(None);
             if path == "/" {
-                if document().get_element_by_id("register").is_none() {
+                if document().get_element_by_id("projects").is_none() {
                     self.generation += 1;
+                    settings().close();
                     self.home = Dashboard::default();
                     q("#page").set_inner_html(include_str!("dashboard.html"));
-                    self.home.mount_execution(&self.agents);
                     self.ensure_agents();
                 }
                 self.home.list(&self.projects);
@@ -296,7 +301,7 @@ impl App {
                 );
             }
         }
-        self.mount_scheduler();
+        dropdown::sync("header");
         self.fetch_comments();
     }
 
@@ -327,13 +332,30 @@ impl App {
         match btn.get_attribute("data-action").unwrap().as_str() {
             "refresh" => self.refresh(),
             "refresh-agents" => self.fetch_agents(),
-            "settings" => {
-                if let Some(w) = &self.workspace {
-                    self.home.open_settings(&w.project, &self.agents);
-                    self.ensure_agents();
-                }
+            action @ ("register" | "settings" | "models" | "app-settings" | "edit") => {
+                let project = match action {
+                    "register" => None,
+                    "edit" => self.projects.iter().find(|p| p.id == id),
+                    _ => self
+                        .workspace
+                        .as_ref()
+                        .map(|w| &w.project)
+                        .or(self.projects.first()),
+                };
+                let tab = match action {
+                    "app-settings" => "global",
+                    "register" => "register",
+                    "settings" => "basic",
+                    _ => "orchestrator",
+                };
+                self.home.open(&self.projects, project, tab, &self.agents);
+                self.ensure_agents();
+                self.poll_scheduler();
             }
-            "close-settings" => settings().close(),
+            "close-settings" | "reset" => settings().close(),
+            tab @ ("basic" | "orchestrator" | "lead" | "workers" | "limits" | "global") => {
+                self.home.tab(tab)
+            }
             "exec-mode" => {
                 if let Some(mode) = btn.get_attribute("data-mode") {
                     self.home.set_mode(&mode, &self.agents);
@@ -366,10 +388,6 @@ impl App {
                     self.home.remove_worker(idx, &self.agents);
                 }
             }
-            "reset" => self.home.edit(None, &self.agents),
-            "edit" => self
-                .home
-                .edit(self.projects.iter().find(|p| p.id == id), &self.agents),
             action => {
                 if let Some(w) = &mut self.workspace {
                     w.click(action, &id, self.generation);
@@ -381,7 +399,7 @@ impl App {
     fn submit(&mut self, form: &str) {
         if form == "scheduler-form" {
             self.save_limits();
-        } else if matches!(form, "register" | "project-settings") {
+        } else if form == "project-settings" {
             self.home
                 .submit(&self.projects, &self.agents, self.generation);
         } else if let Some(w) = &mut self.workspace {
@@ -397,16 +415,16 @@ impl App {
     }
 
     fn key(&mut self, event: KeyboardEvent) {
-        if event.is_composing() || event.key_code() == 229 {
+        if event.default_prevented() || event.is_composing() || event.key_code() == 229 {
             return;
         }
-        let Some(w) = &mut self.workspace else { return };
         if settings().open() {
             if self.home.busy && event.key() == "Escape" {
                 event.prevent_default();
             }
             return;
         }
+        let Some(w) = &mut self.workspace else { return };
         if event.key() == "Escape" {
             w.cancel();
         }
@@ -466,6 +484,12 @@ fn connect() {
 #[wasm_bindgen(start)]
 pub fn start() {
     let win = window();
+    q("#editor").set_inner_html(include_str!("settings.html"));
+    with_app(|app| {
+        app.home.mount_execution(&app.agents);
+        app.mount_scheduler();
+    });
+    dropdown::install();
     listen(&win, "message", |event| {
         with_workspace(|w| w.receive(event.unchecked_into()))
     });
@@ -485,10 +509,20 @@ pub fn start() {
         }
     });
     listen(&win, "change", |e| {
-        if let Some(el) = e.target().and_then(|t| t.dyn_into::<Element>().ok())
-            && el.closest("#exec-setup").ok().flatten().is_some()
-        {
+        let Some(el) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+            return;
+        };
+        if el.closest("#exec-setup").ok().flatten().is_some() {
             with_app(|app| app.home.on_change(&el, &app.agents));
+        } else if let Some(field) = el.dyn_ref::<HtmlSelectElement>()
+            && field.name() == "settingsProject"
+        {
+            with_app(|app| {
+                if let Some(p) = app.projects.iter().find(|p| p.id == field.value()) {
+                    let tab = settings().get_attribute("data-tab").unwrap_or_default();
+                    app.home.open(&app.projects, Some(p), &tab, &app.agents);
+                }
+            });
         }
     });
     listen(&q("header select"), "change", |e| {

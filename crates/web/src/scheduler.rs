@@ -164,12 +164,12 @@ impl Snapshot {
                 &row,
                 "small",
                 "",
-                &format!("댓글 {:.8} · 작업 {:.8}", job.annotation_id, job.job_id),
+                &format!("작업 {:.8} · 실행 {:.8}", job.annotation_id, job.job_id),
             );
             attr(
                 &ids,
                 "title",
-                &format!("댓글 {} · 작업 {}", job.annotation_id, job.job_id),
+                &format!("작업 {} · 실행 {}", job.annotation_id, job.job_id),
             );
         }
         list.set_scroll_top(scroll);
@@ -188,6 +188,18 @@ impl Snapshot {
         let resource = q("#scheduler-resource");
         resource.set_text_content(Some(&self.resource.label()));
         flag(&resource, "data-waiting", !self.resource.ready);
+        if let Some(el) = document().get_element_by_id("activity") {
+            let label = if !self.resource.ready {
+                "실행 대기".to_owned()
+            } else if self.queue.is_empty() && self.active.is_empty() {
+                "실행 현황".to_owned()
+            } else {
+                status
+            };
+            el.set_text_content(Some(&label));
+            flag(&el, "data-waiting", !self.resource.ready);
+            attr(&el, "title", &self.resource.label());
+        }
         self.render_active(projects);
         let queue = self
             .queue
@@ -202,12 +214,14 @@ impl Snapshot {
         ] {
             let field = select(name);
             // Polling should update only limits the user hasn't edited.
-            if saved
+            if (saved
                 || field
                     .get_attribute("data-current")
-                    .is_none_or(|old| old == field.value())
+                    .is_none_or(|old| old == field.value()))
+                && field.value() != n.to_string()
             {
                 field.set_value(&n.to_string());
+                crate::dropdown::sync("#scheduler-form");
             }
             attr(&field, "data-current", &n.to_string());
         }
@@ -224,6 +238,7 @@ impl App {
             host.set_inner_html(include_str!("scheduler.html"));
             limit_options("globalMaxLeads");
             limit_options("globalMaxWorkers");
+            crate::dropdown::sync("#scheduler-form");
             self.poll_scheduler();
         }
     }

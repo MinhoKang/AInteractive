@@ -377,7 +377,7 @@ async function smoke() {
     captureProject = { id: randomUUID(), name, root, origin, threadId: randomUUID(), threadName: name + " 검토" };
     await page.goto(web + "/projects/" + captureProject.id);
     await expect(page.locator("#address [role=status]")).toHaveText("연결됨");
-    await button(page, "프로젝트 설정").click();
+    await button(page, "모델 설정").click();
     const settings = page.getByRole("dialog", { name: "프로젝트 설정" });
     await expect(settings.locator("#agent-status")).toContainText("잔여 40%");
     await expect(settings.locator('select[name="leadAgent"]')).toHaveValue("codex");
@@ -394,6 +394,9 @@ async function smoke() {
     agentCatalogCalls = 0;
   }
   await page.goto(web);
+  const section = (name) => button(page.locator("#settings nav"), name).click();
+  const openRegistration = () => button(page, "프로젝트 등록").click();
+  await openRegistration();
   // 신규 실행 설정 UI: 콜드 스타트 카탈로그 표시 및 수동 새로고침 갱신 검증
   const agentStatus = page.locator("#agent-status");
   await expect(agentStatus).toContainText("잔여 40%");
@@ -406,7 +409,15 @@ async function smoke() {
   await expect(agentStatus).toContainText("잔여 75%");
   assert.equal(agentCatalogCalls, 2);
   await expect(orchAgent.locator('[value=gemini]')).toHaveCount(1);
-  const switcher = page.getByLabel("프로젝트 전환");
+  const switcher = page.locator("header select");
+  const trigger = (select) => select.locator("xpath=preceding-sibling::button[1]");
+  const pick = async (select, value) => {
+    const label = await select.evaluate((field, v) =>
+      [...field.options].find((option) => option.value === v).text, value);
+    await trigger(select).click();
+    await page.getByRole("option", { name: label, exact: true }).click();
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+  };
   const frame = page.frameLocator("iframe");
   const dialog = frame.getByRole("dialog", { name: "메시지 전달" });
   const send = button(dialog, "보내기");
@@ -416,14 +427,25 @@ async function smoke() {
   const field = (name) => page.locator(`select[name="${name}"]`);
   const scheduler = page.locator("#scheduler");
   await expect(scheduler).toContainText("전체 리드 0/2 · 워커 0/3");
-  await scheduler.locator("summary").click();
-  await field("globalMaxLeads").selectOption("4");
-  await field("globalMaxWorkers").selectOption("5");
+  await button(page, "닫기").click();
+  await button(page,"설정").click();
+  const maxLead = trigger(field("globalMaxLeads"));
+  await maxLead.click();
+  await maxLead.press("End");
+  await maxLead.press("Escape");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(scheduler).toBeVisible();
+  await expect(field("globalMaxLeads")).toHaveValue("2");
+  await maxLead.press("4");
+  await maxLead.press("Enter");
+  await expect(maxLead).toHaveText("4");
+  await pick(field("globalMaxWorkers"), "5");
   await button(scheduler, "전체 한도 저장").click();
   await expect(scheduler).toContainText("전체 리드 0/4 · 워커 0/5");
   await expect.poll(() => get("/api/scheduler")).toMatchObject({
     maxLeads: 4, maxWorkers: 5, resource: { ready: true },
   });
+  await button(page,"닫기").click();
   const defaultLead = { agent: "codex", model: "", effort: "" };
   const waitForNotice = (id) => expect.poll(
     () => existsSync(join(home, id + ".notice")),
@@ -436,7 +458,8 @@ async function smoke() {
   for (const [index, p] of projects.entries()) {
     p.threadName = p.name + " 검토";
     p.threadId = randomUUID();
-    const register = button(page, "프로젝트 등록");
+    await openRegistration();
+    const register = button(page, "등록 후 열기");
     const approval = page.getByLabel("프로젝트 승인 코드");
     await expect(approval).toBeHidden();
     await expect(field("leadAgent")).toHaveValue("codex");
@@ -465,15 +488,26 @@ async function smoke() {
         'button[data-action="add-worker"][data-agent="gemini"]',
       );
 
-      await orchAgent.selectOption("gemini");
+      await pick(orchAgent, "gemini");
       await expect(page.getByLabel("Gemini 대화 ID")).toHaveValue("");
       await expect(orchModel).toHaveValue("gemini-4-neon-high");
       await expect(orchEffort).toBeDisabled();
-      await orchAgent.selectOption("codex");
+      await expect(trigger(orchEffort)).toBeDisabled();
+      await pick(orchAgent, "codex");
       await expect(page.getByLabel("Codex 대화 ID")).toHaveValue(p.threadId);
-      await orchModel.selectOption("gpt-5.3-codex");
+      const modelPicker = trigger(orchModel);
+      await modelPicker.click();
+      await expect(page.getByRole("option", { selected: true })).toHaveText("세션 기본값 (상속)");
+      await saveReviewShot("dropdown.png");
+      await modelPicker.press("ArrowDown");
+      await expect(page.locator("#dropdown-list [data-active]")).toHaveText("GPT-5.4");
+      await modelPicker.press("ArrowDown");
+      await modelPicker.press("Enter");
+      await expect(orchModel).toHaveValue("gpt-5.3-codex");
       await expect(orchEffort.locator('option[value="xhigh"]')).toHaveCount(1);
-      await orchEffort.selectOption("xhigh");
+      await pick(orchEffort, "xhigh");
+      await saveReviewShot("register.png");
+      await section("워커");
       await usageMode.click();
       await expect(usageMode).toHaveAttribute("aria-pressed", "true");
       await expect(page.locator("#fixed-picker")).toBeHidden();
@@ -486,8 +520,9 @@ async function smoke() {
         page.locator('button[data-action="remove-worker"][data-idx="0"]'),
       ).toBeDisabled();
 
-      await workerSelect(0, "model").selectOption("gpt-5.4");
-      await workerSelect(0, "effort").selectOption("medium");
+      await pick(workerSelect(0, "model"), "gpt-5.4");
+      await expect(trigger(workerSelect(0, "model"))).toBeFocused();
+      await pick(workerSelect(0, "effort"), "medium");
       await addGemini.click();
       await expect(page.locator("#worker-count")).toHaveText("2 / 8");
       await expect(workerCards).toHaveCount(2);
@@ -520,6 +555,7 @@ async function smoke() {
       await expect(workerSelect(1, "effort")).toHaveValue("medium");
       await saveReviewShot("config-desktop.png", { fullPage: true });
 
+      await section("기본 정보");
       // 모바일(390x844)에서 실행 설정 폼이 가로 넘침 없이 1열로 정리되는지 확인한다.
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(page.locator("#exec-setup")).toBeVisible();
@@ -549,6 +585,15 @@ async function smoke() {
       assert.equal(mobileLayout.orchCols, 1, "모바일 모델/강도 1열 레이아웃");
       assert.equal(mobileLayout.stackedChips, true, "모바일 상태 칩 세로 배치");
       await saveReviewShot("config-mobile.png", { fullPage: true });
+      await trigger(orchModel).click();
+      const menu = page.getByRole("listbox");
+      await expect(menu).toBeVisible();
+      const bounds = await menu.boundingBox();
+      assert(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 390 &&
+        bounds.y + bounds.height <= 844);
+      await saveReviewShot("dropdown-mobile.png");
+      await page.locator("#settings-title").click();
+      await expect(menu).toHaveCount(0);
       await page.setViewportSize({ width: 1440, height: 960 });
     }
     await register.click();
@@ -557,7 +602,7 @@ async function smoke() {
     assert.equal((await get("/api/projects")).length, index);
     await approve(approval);
     await register.click();
-    await expect(page.getByText("첫 댓글을 남겨보세요")).toBeVisible();
+    await expect(page.getByText("아직 작업이 없습니다")).toBeVisible();
     p.id = await switcher.inputValue();
     assert.match(p.id, /^[0-9a-f-]{36}$/);
     if (index === 0) {
@@ -582,7 +627,7 @@ async function smoke() {
       });
       // 프로젝트 수정 화면으로 다시 열어 저장된 실행 설정이 그대로 복원되는지 검증한다.
       waitingProject = p.id;
-      await switcher.selectOption({ label: "모든 프로젝트" });
+      await pick(switcher, "");
       await expect(page.locator("#list")).toContainText(
         "잔여량 우선 · Gemini / Codex",
       );
@@ -592,7 +637,8 @@ async function smoke() {
       await page
         .locator(`button[data-action="edit"][data-id="${p.id}"]`)
         .click();
-      await expect(page.locator(".paper h2")).toHaveText("프로젝트 수정");
+      await expect(page.locator("#settings-title")).toHaveText("프로젝트 설정");
+      await saveReviewShot("settings-orchestrator.png");
       await expect(page.locator('select[name="orchModel"]')).toHaveValue(
         "gpt-5.3-codex",
       );
@@ -604,6 +650,7 @@ async function smoke() {
       ).toHaveAttribute("aria-pressed", "true");
       await expect(page.locator("#worker-count")).toHaveText("2 / 8");
       await expect(page.locator("#worker-dup")).toBeHidden();
+      await section("워커");
       const editCards = page.locator("#worker-list .exec-card");
       await expect(editCards).toHaveCount(2);
       await expect(editCards.nth(0)).toContainText("1순위");
@@ -620,15 +667,18 @@ async function smoke() {
         page.locator('select[data-worker-field="effort"][data-idx="1"]'),
       ).toHaveValue("medium");
 
-      // 댓글 모의 전달(codex queue) 테스트를 위해 오케스트레이터만 세션 기본값으로 복원하고 usage+Gemini/Codex 워커는 유지한다.
-      await page.locator('select[name="orchModel"]').selectOption("");
-      await page.locator('select[name="orchEffort"]').selectOption("");
-      const saveEdit = button(page, "수정 저장");
+      // 작업 전달 테스트를 위해 오케스트레이터만 세션 기본값으로 복원한다.
+      await section("오케스트레이터");
+      await pick(page.locator('select[name="orchModel"]'), "");
+      await pick(page.locator('select[name="orchEffort"]'), "");
+      const saveEdit = button(page, "설정 저장");
       await saveEdit.click();
       await expect(approval).toBeVisible();
       await approve(approval);
       await saveEdit.click();
-      await expect(page.getByText("첫 댓글을 남겨보세요")).toBeVisible();
+      await expect(page.locator("#settings")).toBeHidden();
+      await page.getByRole("link", {name:/모래 서재.*127/}).click();
+      await expect(page.getByText("아직 작업이 없습니다")).toBeVisible();
       const restored = (await get("/api/projects")).find(
         (item) => item.id === p.id,
       );
@@ -679,22 +729,24 @@ async function smoke() {
       );
     }, web);
     await send.click({ force: true });
-    await page.getByLabel("댓글 내용").fill(p.body);
+    await page.getByLabel("작업 내용").fill(p.body);
     if (index === 0) {
       const before = await send.evaluate(() => performance.timeOrigin);
       const settings = page.getByRole("dialog", { name: "프로젝트 설정" });
       const openSettings = button(page, "프로젝트 설정");
       await expect(scheduler).toContainText("전체 리드 0/4 · 워커 0/5");
-      await scheduler.locator("summary").click();
-      await field("globalMaxWorkers").selectOption("7");
-      waitingProject = p.id;
       await openSettings.click();
+      await expect(settings.getByLabel("프로젝트 이름")).toHaveValue(p.name);
+      await section("전체 설정");
+      await pick(field("globalMaxWorkers"), "7");
+      waitingProject = p.id;
+      await section("리드");
       await expect(settings).toBeVisible();
       await expect(settings.locator("#agent-status")).toContainText("잔여 75%");
       await expect(settings.locator("#worker-count")).toHaveText("2 / 8");
       await expect(field("leadAgent")).toHaveValue("codex");
-      await field("leadModel").selectOption("gpt-5.3-codex");
-      await field("leadEffort").selectOption("xhigh");
+      await pick(field("leadModel"), "gpt-5.3-codex");
+      await pick(field("leadEffort"), "xhigh");
       await expect(field("orchModel")).toHaveValue("");
       await expect(field("orchEffort")).toHaveValue("");
       await expect(scheduler).toContainText("메모리 부족");
@@ -710,10 +762,10 @@ async function smoke() {
       await page.keyboard.press("Escape");
       await expect(settings).toBeHidden();
       await expect(openSettings).toBeFocused();
-      await expect(page.getByLabel("댓글 내용")).toHaveValue(p.body);
-      await openSettings.click();
+      await expect(page.getByLabel("작업 내용")).toHaveValue(p.body);
+      await button(page, "모델 설정").click();
       await expect(field("leadModel")).toHaveValue("");
-      await orchAgent.selectOption("gemini");
+      await pick(orchAgent, "gemini");
       await expect(field("orchEffort")).toBeDisabled();
       await expect(field("leadAgent")).toHaveValue("codex");
       p.threadId = randomUUID();
@@ -721,12 +773,16 @@ async function smoke() {
       p.orchestrator = { agent: "gemini", model: "gemini-4-neon-high", effort: "" };
       await settings.getByLabel("Gemini 대화 제목").fill(p.threadName);
       await settings.getByLabel("Gemini 대화 ID").fill(p.threadId);
-      await field("leadAgent").selectOption("gemini");
+      await section("리드");
+      await pick(field("leadAgent"), "gemini");
       await expect(field("leadModel")).toHaveValue("gemini-4-neon-high");
       await expect(field("leadEffort")).toBeDisabled();
-      await field("leadModel").selectOption("gemini-4-neon-medium");
-      await field("maxLeads").selectOption("8");
-      await field("maxWorkersPerLead").selectOption("2");
+      await pick(field("leadModel"), "gemini-4-neon-medium");
+      await saveReviewShot("settings-lead.png");
+      await section("동시 실행");
+      await pick(field("maxLeads"), "8");
+      await pick(field("maxWorkersPerLead"), "2");
+      await section("워커");
       await button(settings, "새로고침").click();
       await expect(button(settings, "새로고침")).toBeEnabled();
       const save = button(settings, "설정 저장");
@@ -769,8 +825,8 @@ async function smoke() {
       await expect(field("maxWorkersPerLead")).toHaveValue("2");
       await button(settings, "닫기").click();
       await expect(field("globalMaxWorkers")).toHaveValue("7");
-      await scheduler.locator("summary").click();
-      await expect(page.getByLabel("댓글 내용")).toHaveValue(p.body);
+      await expect(settings).toBeHidden();
+      await expect(page.getByLabel("작업 내용")).toHaveValue(p.body);
       await expect(search).toHaveValue("비공개입력");
       assert.equal(await send.evaluate(() => performance.timeOrigin), before);
       assert.equal((await get("/api/scheduler")).maxWorkers, 5);
@@ -786,9 +842,9 @@ async function smoke() {
       page.waitForResponse(
         (r) => r.url() === web + path && r.request().method() === "POST",
       ),
-      button(page, "댓글 등록").click(),
+      button(page, "추가").click(),
     ]);
-    assert(response.ok(), "댓글 등록 실패 " + response.status());
+    assert(response.ok(), "추가 실패 " + response.status());
     assert.doesNotMatch(
       response.request().postData(),
       /비공개입력|private_test|private_query/,
@@ -808,12 +864,17 @@ async function smoke() {
     await expect(card).toHaveCount(1);
     await expect(card).toContainText(p.body);
     await waitForNotice(id);
-    await expect(card).toContainText("리드가 작업 범위를 확인합니다.");
-    await expect(card).toContainText(/작업 중.*검증 중.*확인 요청/s);
-    await expect(card).toContainText("src/main.tsx");
-    await expect(card).toContainText("통과");
-    await expect(card).toContainText("보내기 버튼 상태 | 선택 전 비활성 확인");
-    await expect(card).toContainText("실행 워커");
+    const history = page.locator("#history");
+    await button(page, "작업 기록").click();
+    await expect(history).toContainText("리드가 작업 범위를 확인합니다.");
+    await expect(history).toContainText(/작업 중.*검증 중.*검토 필요/s);
+    await expect(history).toContainText("src/main.tsx");
+    await page.locator('[data-action="checks"]').click();
+    await expect(page.locator("#checks")).toContainText("통과");
+    await expect(page.locator("#checks")).toContainText("보내기 버튼 상태 | 선택 전 비활성 확인");
+    await saveReviewShot("checks.png");
+    await page.locator('[data-action="checks"]').click();
+    await expect(history).toContainText("실행 워커");
     const expectedWorker =
       index === 0
         ? {
@@ -828,9 +889,9 @@ async function smoke() {
             label: "Codex · gpt-5.4",
             reason: "고정 실행: Codex",
           };
-    await expect(card).toContainText(expectedWorker.label);
-    await expect(card).toContainText(expectedWorker.reason);
-    await expect(button(card, "해결")).toBeEnabled();
+    await expect(history).toContainText(expectedWorker.label);
+    await expect(history).toContainText(expectedWorker.reason);
+    await expect(button(card, "작업 완료")).toBeEnabled();
     await expect(send).toHaveAttribute("aria-busy", "false");
     const items = await get(path);
     assert.equal(items.length, 1);
@@ -892,7 +953,7 @@ async function smoke() {
     assert.deepEqual((await get(path))[0].target, target);
     if (p.disabled) {
       await search.fill("");
-      await expect(approval).toHaveCount(0);
+      await expect(approval).toBeHidden();
       if (process.env.AINTERACTIVE_UPDATE_EVIDENCE === "1") {
         await page.screenshot({
           path: join(repo, "docs/evidence/rust-workspace.png"),
@@ -902,18 +963,23 @@ async function smoke() {
         await saveReviewShot("rust-workspace.png");
       }
     }
-    await button(card, "해결").click();
-    await expect(page.getByText("미해결 댓글이 없습니다")).toBeVisible();
+    await button(card, "작업 완료").click();
+    await expect(page.getByText("미완료 작업이 없습니다")).toBeVisible();
     await page.reload();
-    await button(page, /^해결\s*1$/).click();
+    const filters = page.getByRole("group", { name: "작업 필터" });
+    await expect(filters.getByRole("button")).toHaveText(["전체 1", "미완료 0", "완료 1"]);
+    await expect(button(filters, "미완료 0")).toHaveAttribute("aria-pressed", "true");
+    await button(filters, "완료 1").click();
+    await expect(button(filters, "완료 1")).toHaveAttribute("aria-pressed", "true");
     await expect(card).toContainText(p.body);
     await card.getByText(p.body, { exact: true }).click();
-    await button(card, "다시 열기").click();
+    await button(card, "작업 재개").click();
     await expect
       .poll(async () => (await get(path))[0].status)
       .toBe("review_required");
-    await button(page, /^전체\s*1$/).click();
+    await button(filters, "전체 1").click();
     await expect(card).toContainText(p.body);
+    await expect(card.locator(".reply")).toContainText("모의 검증을 마쳤습니다.");
     await frame.getByRole("link", { name: "보관함" }).click();
     await frame.getByRole("link", { name: "홈으로" }).click();
     await button(frame, "초대장 전달").click();
@@ -947,14 +1013,25 @@ async function smoke() {
     const rect = await send.boundingBox();
     await page.mouse.click(rect.x + rect.width - 2, rect.y + 4);
     await expect(detail).toBeVisible();
-    await button(card, "해결").click();
+    await button(card, "작업 완료").click();
     await expect.poll(async () => (await get(path))[0].status).toBe("resolved");
-    await switcher.selectOption({ label: "모든 프로젝트" });
+    await pick(switcher, "");
     await expect(page.getByText(p.body, { exact: true })).toBeVisible();
   }
   assert.equal(posts, 2);
+  await expect(page.locator(".remaining")).toHaveText(["0건","0건"]);
+  await saveReviewShot("home.png");
+  await button(page,"설정").click();
+  await section("오케스트레이터");
+  for (const project of projects) {
+    await pick(field("settingsProject"), project.id);
+    await expect(orchAgent).toHaveValue(project.orchestrator?.agent ?? "codex");
+    await expect(field("leadAgent")).toHaveValue(project.lead?.agent ?? "codex");
+    await expect(page.locator('input[name="threadId"]')).toHaveValue(project.threadId);
+  }
+  await button(page,"닫기").click();
   await page.getByRole("link", { name: /모래 서재.*127\.0\.0\.1/ }).click();
-  await button(page, /^전체\s*1$/).click();
+  await button(page, "전체 1").click();
   await expect(card).toHaveCount(1);
   await expect(card).toContainText(projects[0].body);
   await expect(card).not.toContainText(projects[1].body);
@@ -979,12 +1056,12 @@ async function smoke() {
       )
       .toBe(true);
   await button(frame, "메시지 전달").click();
-  await button(page, "댓글").click();
+  await button(page, "작업 추가").click();
   await waitForShield();
   const search = dialog.getByRole("searchbox");
   const countLabel = page.locator(".notice span");
   const finish = page.locator("[data-action=finish-selection]");
-  const comment = page.getByLabel("댓글 내용");
+  const comment = page.getByLabel("작업 내용");
   for (const [element, modifier, count] of [
     [send, "Control", 1],
     [search, "Meta", 2],
@@ -995,22 +1072,25 @@ async function smoke() {
     await expect(countLabel).toHaveText(`${count} / 20개 선택`);
   }
   await expect(comment).toBeHidden();
-  await expect(finish).toHaveAccessibleName("댓글 작성");
+  await expect(finish).toHaveAccessibleName("작업 작성");
   await expect(finish).toBeEnabled();
   await finish.click();
   await expect(comment).toBeFocused();
   await expect(page.locator(".compose .targets li")).toHaveCount(2);
+  await page.getByLabel("작업명").fill("전달 대상 선택과 검색");
   await comment.fill(body);
+  await saveReviewShot("add-task.png");
   await expect(send).toHaveAttribute("aria-busy", "false");
   assert.equal(posts, 2);
   const [created] = await Promise.all([
     page.waitForResponse(
       (r) => r.url() === web + path && r.request().method() === "POST",
     ),
-    button(page, "댓글 등록").click(),
+    button(page, "추가").click(),
   ]);
   assert(created.ok());
-  const { id, target } = await created.json();
+  const { id, title, target } = await created.json();
+  assert.equal(title, "전달 대상 선택과 검색");
   expect(target).toMatchObject({
     path: "/",
     tag: "input",
@@ -1024,8 +1104,8 @@ async function smoke() {
   assert.deepEqual(created.request().postDataJSON().target, target);
   await expect(card).toHaveCount(1);
   await waitForNotice(id);
-  await expect(card).toContainText("리드가 작업 범위를 확인합니다.");
-  await expect(button(card, "해결")).toBeEnabled();
+  await expect(page.locator("#history")).toContainText("리드가 작업 범위를 확인합니다.");
+  await expect(button(card, "작업 완료")).toBeEnabled();
   assert.equal(posts, 3);
 
   // 재선택용 픽스처에서만 닫힌 섀도 루트를 보관해 실제 강조선을 확인한다.
@@ -1040,9 +1120,17 @@ async function smoke() {
   }, project.origin);
   await page.reload();
   await expect(card).toContainText(body);
+  await expect(card).toContainText("전달 대상 선택과 검색");
   await expect(card).toContainText("요소 2개");
   await expect(card).toHaveAttribute("data-id", id);
   await expect(card.locator(".summary i")).toHaveText("2");
+  for (const width of [820, 790, 390, 320]) {
+    await page.setViewportSize({width, height: width >= 790 ? 600 : 844});
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    assert(overflow <= 1, "작업 화면 가로 넘침 " + width + ": " + overflow);
+    if (width === 820 || width === 390) await saveReviewShot("work-" + width + ".png");
+  }
+  await page.setViewportSize({width:1440, height:960});
   const items = await get(path);
   assert.equal(items.length, 2);
   const grouped = items.find((item) => item.id === id);
@@ -1051,7 +1139,14 @@ async function smoke() {
   assert.equal(grouped.worker.agent, "gemini");
   assert.equal(grouped.worker.model, "gemini-4-neon-high");
 
-  // 축소된 미리보기에서 닫기와 보내기만 드래그해 같은 댓글에 다시 연결한다.
+  // 축소된 미리보기에서 닫기와 보내기만 드래그해 같은 작업에 다시 연결한다.
+  await page.locator("[data-action=panel]").click();
+  await expect(page.locator(".panel")).toBeHidden();
+  await page.locator("[data-action=panel]").click();
+  await page.locator("[data-action=laptop]").click();
+  await expect(page.getByLabel("너비")).toHaveValue("1366");
+  await page.locator("[data-action=rotate]").click();
+  await expect(page.getByLabel("높이")).toHaveValue("1366");
   await page.locator("[data-action=desktop]").click();
   await button(frame, "메시지 전달").click();
   await card.getByText(body, { exact: true }).click();
@@ -1119,6 +1214,7 @@ async function smoke() {
   assert(changed.ok());
   expect(await changed.json()).toMatchObject({
     id,
+    title,
     body,
     target: {
       path: "/",
@@ -1129,8 +1225,15 @@ async function smoke() {
   await expect(dialog.getByRole("status")).toHaveText("0개 선택");
   await expect(send).toHaveAttribute("aria-busy", "false");
   assert.equal(posts, 3);
+  await pick(switcher, "");
+  const recent = page.locator("#recent").getByText(title,{exact:true});
+  await expect(recent).toBeVisible();
+  await expect(page.locator("#list .project").filter({hasText:projects[0].name}).locator(".remaining")).toHaveText("1건");
+  await saveReviewShot("home.png");
+  await recent.click();
+  await expect(page.locator("article.active")).toHaveAttribute("data-id",id);
   console.log("검토용 임시 스크린샷:", reviewShots.join(", "));
 }
 
 await smoke();
-if (captureSettings !== "only") console.log("Rust 화면 댓글 E2E 통과");
+if (captureSettings !== "only") console.log("Rust 화면 작업 E2E 통과");

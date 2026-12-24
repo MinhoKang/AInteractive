@@ -80,6 +80,30 @@ fn send_event(s: &Store, id: &str, w: &Work, status: &str, extra: Value) -> Resu
 }
 
 #[test]
+fn task_title_is_optional_validated_and_part_of_retries() {
+    let (_dir, c) = fixture();
+    let s = Store::open(&c.home, PORTS).unwrap();
+    let p = register(&s, &c);
+    let mut input = comment();
+    for invalid in [
+        json!("   "),
+        json!("a\nb"),
+        json!("가".repeat(121)),
+        json!(false),
+    ] {
+        input["title"] = invalid;
+        assert_eq!(s.enqueue(&p, &input).unwrap_err().0, 400);
+    }
+    input["title"] = json!("  버튼 상태 변경 ");
+    let task = s.enqueue(&p, &input).unwrap();
+    assert_eq!(task["title"], "버튼 상태 변경");
+    assert_eq!(task["body"], input["body"]);
+    assert_eq!(s.enqueue(&p, &input).unwrap(), task);
+    input["title"] = json!("제목 변경");
+    assert_eq!(s.enqueue(&p, &input).unwrap_err().0, 409);
+}
+
+#[test]
 fn legacy_hash_and_snapshot_survive_reopen() {
     let (_dir, c) = fixture();
     let s = Store::open(&c.home, PORTS).unwrap();

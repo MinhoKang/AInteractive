@@ -235,7 +235,7 @@ impl Inspector {
                     let style = if overflow {
                         "outline:2px dashed #dc2626;background:#dc262622"
                     } else {
-                        "outline:1px dashed #4338ca;background:#6366f122"
+                        "outline:1px dashed #272c33;background:#40485222"
                     };
                     self.overlay.mark(&self.document, band, style)?;
                     if overflow {
@@ -255,7 +255,7 @@ impl Inspector {
                     for node in highlights {
                         if node.is_connected() && container.contains(Some(&node)) {
                             self.overlay.mark(&self.document, bounds(&node.get_bounding_client_rect()),
-                                "outline:2px solid #4338ca;box-shadow:0 0 0 3px white;background:#6366f12b")?;
+                                "outline:2px solid #272c33;box-shadow:0 0 0 3px white;background:#4048522b")?;
                         }
                     }
                     return Ok(());
@@ -266,7 +266,7 @@ impl Inspector {
                     self.overlay.mark(
                         &self.document,
                         bounds(&r),
-                        "outline:2px dashed #6366f1;background:#6366f11a",
+                        "outline:2px dashed #404852;background:#4048521a",
                     )?;
                 }
             }
@@ -298,8 +298,8 @@ impl Inspector {
                 let top = rect.top() - 8.;
                 let pointer = if self.selecting { "none" } else { "auto" };
                 button.set_text_content(Some(&pin.number.to_string()));
-                button.set_attribute("aria-label", &format!("댓글 {}", pin.number))?;
-                button.style().set_css_text(&format!("position:fixed;left:{left}px;top:{top}px;pointer-events:{pointer};cursor:pointer;background:#4338ca;color:white;border:2px solid white;border-radius:50%;height:24px;min-width:24px;font:bold 12px sans-serif;padding:0 3px"));
+                button.set_attribute("aria-label", &format!("작업 {}", pin.number))?;
+                button.style().set_css_text(&format!("position:fixed;left:{left}px;top:{top}px;pointer-events:{pointer};cursor:pointer;background:#272c33;color:white;border:2px solid white;border-radius:7px;height:24px;min-width:24px;font:bold 12px sans-serif;padding:0 3px"));
             }
             if incomplete {
                 missing.push(pin.id.clone());
@@ -317,7 +317,7 @@ impl Inspector {
                 self.overlay.mark(
                     &self.document,
                     bounds(&node.get_bounding_client_rect()),
-                    "outline:2px solid #4338ca;box-shadow:0 0 0 3px white;background:#6366f12b",
+                    "outline:2px solid #272c33;box-shadow:0 0 0 3px white;background:#4048522b",
                 )?;
                 nodes.push(node);
             }

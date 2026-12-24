@@ -1,0 +1,24 @@
+  <div class="tools row">
+    <div class="row presets">
+      <button data-action="fit" title="맞춤"><svg class="icon" aria-hidden="true"><use href="#icon-maximize"/></svg></button>
+      <button data-action="desktop" title="데스크톱"><svg class="icon" aria-hidden="true"><use href="#icon-monitor"/></svg></button>
+      <button data-action="laptop" title="노트북"><svg class="icon" aria-hidden="true"><use href="#icon-laptop"/></svg></button>
+      <button data-action="tablet" title="태블릿"><svg class="icon" aria-hidden="true"><use href="#icon-tablet"/></svg></button>
+      <button data-action="mobile" title="모바일"><svg class="icon" aria-hidden="true"><use href="#icon-smartphone"/></svg></button>
+    </div>
+    <form class="row dimensions" id="dimensions">
+      <input name="width" aria-label="너비" type="number" required min="240" max="4096">
+      ×
+      <input name="height" aria-label="높이" type="number" required min="200" max="4096">
+      <button title="크기 적용"><svg class="icon" aria-hidden="true"><use href="#icon-arrow-right"/></svg></button>
+    </form>
+    <span class="zoom"></span>
+    <button data-action="rotate" title="가로 세로 전환" aria-label="가로 세로 전환"><svg class="icon" aria-hidden="true"><use href="#icon-rotate-cw"/></svg></button>
+    <button data-action="models" class="ml-auto" aria-haspopup="dialog" title="오케스트레이터, 리드, 워커 설정"><span>모델 설정</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron-down"/></svg></button>
+    <div class="modes row">
+      <button data-action="browse" title="탐색 모드" aria-label="탐색" hidden><svg class="icon" aria-hidden="true"><use href="#icon-mouse-pointer-2"/></svg>탐색</button>
+      <button data-action="select" class="primary" disabled><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>작업 추가</button>
+    </div>
+    <button data-action="panel" aria-label="작업 패널" title="작업 패널 열기·닫기" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#icon-panel"/></svg></button>
+    <button data-action="settings" title="프로젝트 설정" aria-label="프로젝트 설정" aria-haspopup="dialog" aria-controls="settings"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></button>
+  </div>

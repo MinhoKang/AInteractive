@@ -391,7 +391,7 @@ impl Status {
                 "미접수를 확인해 전달을 취소했습니다."
             }
             Self::Failed if reason.contains("연결 대화가 변경") => {
-                "연결 대화가 변경되어 전달하지 못했습니다. 새 댓글을 등록하세요."
+                "연결 대화가 변경되어 전달하지 못했습니다. 새 작업을 추가하세요."
             }
             Self::Failed if reason.contains("저장소 경로") => {
                 "저장소 경로를 확인할 수 없습니다."
@@ -411,7 +411,7 @@ impl Status {
             Self::Failed if reason.contains("데몬 작업") => {
                 "데몬 작업에 실패했습니다. 연결과 격리 조건, 원본 및 제안 형식을 확인하세요."
             }
-            Self::Failed => "작업에 실패했습니다. 진행 기록에서 사유를 확인하세요.",
+            Self::Failed => "작업에 실패했습니다. 작업 기록에서 사유를 확인하세요.",
             _ => return None,
         })
     }
@@ -425,8 +425,8 @@ impl Status {
             Self::Verifying => ("verifying", "검증 중"),
             Self::Failed => ("failed", "실패"),
             Self::Uncertain => ("uncertain", "전달 불명"),
-            Self::ReviewRequired => ("review_required", "확인 요청"),
-            Self::Resolved => ("resolved", "해결"),
+            Self::ReviewRequired => ("review_required", "검토 필요"),
+            Self::Resolved => ("resolved", "완료"),
         }
     }
 }
@@ -504,6 +504,7 @@ impl TaskWorker {
 pub struct Annotation {
     pub id: String,
     pub project_id: String,
+    pub title: Option<String>,
     pub body: String,
     pub target: Target,
     pub status: Status,

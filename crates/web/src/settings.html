@@ -1,0 +1,36 @@
+<dialog id="settings" aria-labelledby="settings-title">
+  <div class="row settings-head">
+    <button data-action="close-settings" title="닫기" aria-label="닫기"><svg class="icon back" aria-hidden="true"><use href="#icon-arrow-right"/></svg></button>
+    <h2 id="settings-title">프로젝트 설정</h2>
+    <select name="settingsProject" aria-label="설정할 프로젝트"></select>
+    <button type="button" class="ml-auto" id="refresh-agents" data-action="refresh-agents" aria-label="새로고침">
+      <svg class="icon" aria-hidden="true"><use href="#icon-rotate-cw"/></svg><span>새로고침</span>
+    </button>
+  </div>
+  <div class="settings-body">
+    <nav aria-label="설정 분류">
+      <small>프로젝트</small>
+      <button data-action="basic"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>기본 정보</button>
+      <button data-action="orchestrator"><svg class="icon" aria-hidden="true"><use href="#icon-sliders"/></svg>오케스트레이터</button>
+      <button data-action="lead"><svg class="icon" aria-hidden="true"><use href="#icon-user"/></svg>리드</button>
+      <button data-action="workers"><svg class="icon" aria-hidden="true"><use href="#icon-boxes"/></svg>워커</button>
+      <button data-action="limits"><svg class="icon" aria-hidden="true"><use href="#icon-gauge"/></svg>동시 실행</button>
+      <small>앱</small>
+      <button data-action="global"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>전체 설정</button>
+    </nav>
+    <form class="paper" id="project-settings" novalidate>
+      <div class="exec-scroll">
+        <fieldset id="execution-fields"></fieldset>
+      </div>
+      <div class="savebar">
+        <label id="approval" hidden>프로젝트 승인 코드<input name="approvalCode" type="password" autocomplete="one-time-code" disabled required></label>
+        <p role="alert" hidden></p>
+        <div class="row">
+          <button class="ml-auto outlined" type="button" data-action="reset">취소</button>
+          <button class="primary">설정 저장</button>
+        </div>
+      </div>
+    </form>
+    <section id="scheduler" aria-label="전체 실행 현황" hidden></section>
+  </div>
+</dialog>

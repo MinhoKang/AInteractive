@@ -4,9 +4,10 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{HtmlIFrameElement, MessageEvent, ResizeObserver, Url};
 
-const PRESETS: [(&str, (i32, i32)); 4] = [
+const PRESETS: [(&str, (i32, i32)); 5] = [
     ("fit", (0, 0)),
     ("desktop", (1440, 900)),
+    ("laptop", (1366, 768)),
     ("tablet", (768, 1024)),
     ("mobile", (390, 844)),
 ];
@@ -41,7 +42,7 @@ impl Selection {
         if self.attach.is_some() {
             "선택 완료"
         } else {
-            "댓글 작성"
+            "작업 작성"
         }
     }
 
@@ -94,6 +95,7 @@ fn clean_path(value: &str) -> Option<String> {
 
 impl Workspace {
     pub fn mount(project: Project) -> Self {
+        q("#worktools").set_inner_html(include_str!("toolbar.html"));
         q("#page").set_inner_html(include_str!("workspace.html"));
         let frame: HtmlIFrameElement = q("iframe").unchecked_into();
         let onload = Closure::<dyn Fn()>::new(|| with_workspace(|w| w.restart())).into_js_value();
@@ -139,11 +141,34 @@ impl Workspace {
             .as_ref()
             .map_or("Codex", |e| agent_display(&e.orchestrator.agent));
         el.set_text_content(Some(&format!("{agent} · {}", self.project.thread_name)));
+        let exec = self.project.execution.clone().unwrap_or_default();
+        let label = |a: &AgentConfig| {
+            format!("{} {}", agent_display(&a.agent), a.model)
+                .trim()
+                .to_owned()
+        };
+        attr(
+            &q("[data-action=models]"),
+            "title",
+            &format!(
+                "오케스트레이터: {}\n리드: {}\n워커: {}",
+                label(&exec.orchestrator),
+                label(&exec.lead),
+                exec.workers
+                    .iter()
+                    .map(label)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
     }
 
     fn resize(&self) {
         let stage = q(".stage");
         let (aw, ah) = (stage.client_width(), stage.client_height());
+        if aw == 0 || ah == 0 {
+            return;
+        }
         let (w, h) = self.size;
         let scale = if w == 0 {
             1.0
@@ -433,11 +458,21 @@ impl Workspace {
         }
     }
 
+    fn show_panel(&self, visible: bool) {
+        attr(
+            &q("[data-action=panel]"),
+            "aria-pressed",
+            &visible.to_string(),
+        );
+        flag(&q(".workspace"), "data-collapsed", !visible);
+    }
+
     fn open_pin(&mut self, id: &str) {
         if self.selection.is_some() || self.draft.is_some() {
             return;
         }
         if self.items.iter().any(|a| a.id == id) {
+            self.show_panel(true);
             self.filter = "all";
             self.active = Some(id.into());
             self.focus_target(id);
@@ -487,6 +522,30 @@ impl Workspace {
             return;
         }
         match action {
+            "rotate" => {
+                let (w, h) = if self.size.0 == 0 {
+                    (q(".stage").client_width(), q(".stage").client_height())
+                } else {
+                    self.size
+                };
+                self.size = (h.clamp(240, 4096), w.clamp(200, 4096));
+                self.resize();
+            }
+            "panel" => {
+                self.show_panel(q(".workspace").has_attribute("data-collapsed"));
+            }
+            "history" | "checks" => {
+                let show = q(&format!("#{action}")).has_attribute("hidden");
+                for name in ["history", "checks"] {
+                    let open = show && action == name;
+                    hide(&format!("#{name}"), !open);
+                    attr(
+                        &q(&format!("[data-action={name}]")),
+                        "aria-expanded",
+                        &open.to_string(),
+                    );
+                }
+            }
             "preview" => {
                 let id = self.project.id.clone();
                 disable("#preview", true);
@@ -504,7 +563,7 @@ impl Workspace {
                         }
                         let message = match &result {
                             Ok(_) => {
-                                "새 Chrome 창에서 로그인한 뒤 ‘댓글’을 눌러 요소를 선택하세요."
+                                "새 Chrome 창에서 로그인한 뒤 ‘작업 추가’을 눌러 요소를 선택하세요."
                             }
                             Err(e) if e == "경로를 찾을 수 없습니다." => {
                                 "실행 중인 서버는 이전 버전입니다. AInteractive 폴더에서 AInteractive.command를 열거나 서버를 재시작하세요."
@@ -536,6 +595,7 @@ impl Workspace {
                 {
                     return;
                 }
+                self.show_panel(true);
                 self.selection = Some(Selection {
                     attach: (action == "attach").then(|| id.to_owned()),
                     ..Selection::default()
@@ -549,6 +609,16 @@ impl Workspace {
             "cancel" => self.cancel(),
             "summary" => {
                 self.active = (self.active.as_deref() != Some(id)).then(|| id.to_owned());
+                if self.active.is_some()
+                    && self.draft.is_none()
+                    && self.selection.is_none()
+                    && self
+                        .items
+                        .iter()
+                        .any(|a| a.id == id && a.target.first.path == self.path)
+                {
+                    self.focus_target(id);
+                }
                 self.panel(true);
             }
             "unresolved" | "resolved" | "all" => {
@@ -571,7 +641,7 @@ mod tests {
     #[test]
     fn drag_is_only_a_preview_and_retained_pending_targets_can_finish_once() {
         let mut selection = Selection::default();
-        assert_eq!(selection.finish_label(), "댓글 작성");
+        assert_eq!(selection.finish_label(), "작업 작성");
         assert!(!selection.begin_finish());
         selection.progress.count = 3;
         selection.progress.preview = true;
@@ -611,7 +681,7 @@ mod tests {
             }
         });
         let items: Vec<Annotation> = serde_json::from_value(json!([sample])).unwrap();
-        assert_eq!(items[0].status.badge().1, "확인 요청");
+        assert_eq!(items[0].status.badge().1, "검토 필요");
         assert!(
             Workspace::pin_list(&items, None)[0]["target"]
                 .get("additionalTargets")

@@ -15,7 +15,7 @@ mod scheduler;
 pub use scheduler::Job;
 
 const ACTIVE: &str = "('dispatched','uncertain','in_progress','needs_input','verifying')";
-const MISSING: Error = Error(404, "댓글을 찾을 수 없습니다.");
+const MISSING: Error = Error(404, "작업을 찾을 수 없습니다.");
 fn orchestrator(project: &Value) -> &str {
     project["execution"]["orchestrator"]["agent"]
         .as_str()
@@ -35,8 +35,17 @@ impl serde_json::ser::Formatter for JsNumbers {
         }
     }
 }
-fn original_hash(project_id: &str, body: &str, selection: &Value) -> Result<String> {
-    let input = json!({"projectId":project_id,"body":body,"selection":selection});
+fn original_hash(
+    project_id: &str,
+    body: &str,
+    selection: &Value,
+    title: Option<&str>,
+) -> Result<String> {
+    let mut input = json!({"projectId":project_id,"body":body,"selection":selection});
+    // Preserve the existing idempotency key for requests without a title.
+    if let Some(title) = title {
+        input["title"] = json!(title);
+    }
     let mut buf = Vec::new();
     input
         .serialize(&mut serde_json::Serializer::with_formatter(
@@ -274,7 +283,7 @@ impl Store {
             {
                 return Err(Error(
                     409,
-                    "댓글이 있는 프로젝트의 경로나 출처를 바꾸려면 새 프로젝트를 등록하세요.",
+                    "작업이 있는 프로젝트의 경로나 출처를 바꾸려면 새 프로젝트를 등록하세요.",
                 ));
             }
             if orchestrator(&old) != orchestrator(&p) && old["threadId"] == p["threadId"] {
@@ -288,7 +297,7 @@ impl Store {
             )?.exists([id])? {
                 return Err(Error(
                     409,
-                    "대기 중이거나 진행 중인 댓글을 처리한 뒤 연결 대화를 변경하세요.",
+                    "대기 중이거나 진행 중인 작업을 처리한 뒤 연결 대화를 변경하세요.",
                 ));
             }
         }
@@ -336,7 +345,7 @@ impl Store {
     }
     pub fn enqueue(&self, project_id: &str, input: &Value) -> Result<Value> {
         let project = self.project(project_id)?;
-        fields(input, "id body target")?;
+        fields(input, "id title body target")?;
         let id = string(&input["id"], 36)?;
         if !valid_uuid(id)
             || id.bytes().any(|c| c.is_ascii_uppercase())
@@ -346,23 +355,30 @@ impl Store {
             return Err(INVALID);
         }
         let body = string(&input["body"], 4000)?;
+        let title = input.get("title").map(|v| string(v, 120)).transpose()?;
+        if title.is_some_and(|s| s.contains(['\r', '\n'])) {
+            return Err(INVALID);
+        }
         let selection = target(&input["target"])?;
-        let original = original_hash(project_id, body, &selection)?;
+        let original = original_hash(project_id, body, &selection, title)?;
         let old: Option<String> = self
             .0
             .query_row("SELECT original FROM tasks WHERE id=?", [id], |r| r.get(0))
             .optional()?;
         if let Some(old) = old {
             if old != original {
-                return Err(Error(409, "이미 사용한 댓글 ID입니다."));
+                return Err(Error(409, "이미 사용한 작업 ID입니다."));
             }
             return self.get(id);
         }
         let mut a = json!({"id":id,"projectId":project_id,"workflowVersion":3,"body":body,"target":selection,"status":"queued","createdAt":now(),"events":[],"files":[],"checks":[]});
+        if let Some(title) = title {
+            a["title"] = json!(title);
+        }
         add(
             &mut a,
             "queued",
-            "댓글을 저장했습니다. 전달 대기 중입니다.",
+            "작업을 저장했습니다. 전달 대기 중입니다.",
             None,
         )?;
         self.0.execute(
@@ -402,7 +418,7 @@ impl Store {
                 s.change(
                     a,
                     "failed",
-                    "연결 대화가 변경되어 전달하지 않았습니다. 새 댓글을 등록하세요.",
+                    "연결 대화가 변경되어 전달하지 않았습니다. 새 작업을 추가하세요.",
                 )?;
                 return Ok(Claim::Skipped);
             }
@@ -607,7 +623,7 @@ impl Store {
         let mut a = self.get(id)?;
         match (action, a["status"].as_str().ok_or(INTERNAL)?) {
             ("resolve", "review_required") => {
-                self.change(a, "resolved", "사용자가 해결을 확인했습니다.")
+                self.change(a, "resolved", "사용자가 작업을 완료했습니다.")
             }
             ("reopen", "resolved") => {
                 self.change(a, "review_required", "다시 확인을 요청했습니다.")
@@ -620,7 +636,7 @@ impl Store {
                 if !self.same_thread(&a, &snapshot)? {
                     return Err(Error(
                         409,
-                        "연결 대화가 변경되었습니다. 새 댓글을 등록하세요.",
+                        "연결 대화가 변경되었습니다. 새 작업을 추가하세요.",
                     ));
                 }
                 self.revoke(id)?;

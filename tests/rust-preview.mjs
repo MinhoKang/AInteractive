@@ -208,7 +208,8 @@ async function verifyPreview(page, url, origin, size) {
   await page.locator("#compose [data-action=cancel]").click();
   return button;
 }
-await page.locator("header select").selectOption(other);
+await page.getByRole("combobox", {name:"프로젝트 전환"}).click();
+await page.getByRole("option", {name:"IPv4", exact:true}).click();
 await expect(page.locator("iframe")).toHaveAttribute("src", otherOrigin + "/");
 await expect(page.locator("#address [role=status]")).toHaveText("연결됨", {
   timeout: 20000,

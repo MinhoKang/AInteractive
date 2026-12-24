@@ -2,8 +2,8 @@ use crate::{
     AgentsState, api,
     dom::*,
     model::{
-        AgentCatalog, AgentConfig, Annotation, Execution, MAX_WORKERS, Project, agent_display,
-        default_gemini_model, is_gemini_model_id,
+        AgentCatalog, AgentConfig, Annotation, Execution, MAX_WORKERS, Project, Status,
+        agent_display, default_gemini_model, is_gemini_model_id,
     },
     valid_project, with_app,
 };
@@ -121,7 +121,7 @@ impl ExecForm {
 
 #[derive(Default)]
 pub struct Dashboard {
-    pub editing: Option<String>,
+    original: Option<Project>,
     pub busy: bool,
     pub exec: ExecForm,
     previous_thread: (String, String),
@@ -265,63 +265,138 @@ impl Dashboard {
         self.sync_catalog(agents);
     }
 
-    pub fn open_settings(&mut self, project: &Project, agents: &AgentsState) {
+    pub fn open(
+        &mut self,
+        projects: &[Project],
+        p: Option<&Project>,
+        tab: &str,
+        agents: &AgentsState,
+    ) {
         if self.busy {
             return;
         }
-        self.previous_thread = Default::default();
-        self.editing = Some(project.id.clone());
-        self.exec = ExecForm::from_execution(project.execution.as_ref());
-        self.mount_execution(agents);
-        self.form("");
-        let _ = settings().show_modal();
+        let register = tab == "register";
+        let picker = select("settingsProject");
+        picker.set_text_content(None);
+        for project in projects {
+            attr(
+                &add(&picker, "option", "", &project.name),
+                "value",
+                &project.id,
+            );
+        }
+        if let Some(p) = p {
+            picker.set_value(&p.id);
+        }
+        picker.set_hidden(register || projects.is_empty());
+        flag(&settings(), "data-register", register);
+        flag(&settings(), "data-global-only", !register && p.is_none());
+        q("#settings-title").set_text_content(Some(if register {
+            "프로젝트 등록"
+        } else if p.is_some() {
+            "프로젝트 설정"
+        } else {
+            "전체 설정"
+        }));
+        self.edit(p, agents);
+        self.tab(if register { "basic" } else { tab });
+        if !settings().open() {
+            let _ = settings().show_modal();
+        }
+        if register {
+            let _ = input("name").focus();
+        }
+    }
+
+    pub fn tab(&self, tab: &str) {
+        if self.busy {
+            return;
+        }
+        let register = settings().has_attribute("data-register");
+        let section = if register && tab == "orchestrator" {
+            "basic"
+        } else {
+            tab
+        };
+        attr(&settings(), "data-tab", section);
+        for key in [
+            "basic",
+            "orchestrator",
+            "lead",
+            "workers",
+            "limits",
+            "global",
+        ] {
+            let btn = q(&format!("#settings nav [data-action={key}]"));
+            attr(&btn, "aria-pressed", &(key == section).to_string());
+        }
+        hide("#scheduler", section != "global");
+        hide("#project-settings", section == "global");
+        hide(
+            "#refresh-agents",
+            matches!(section, "limits" | "global") || (!register && section == "basic"),
+        );
+        q(".exec-scroll").set_scroll_top(0);
     }
 
     pub fn list(&self, projects: &[Project]) {
         hide("#intro", !projects.is_empty());
         hide("#projects", projects.is_empty());
-        q("#projects sup").set_text_content(Some(&projects.len().to_string()));
+
         let list = q("#list");
         list.set_text_content(None);
         for p in projects {
-            let row = add(&list, "div", "project row", "");
-            let link = add(&row, "a", "row grow min-w-0", "");
+            let row = add(&list, "div", "project", "");
+            let link = add(&row, "a", "row min-w-0", "");
             attr(&link, "href", &api::project(&p.id));
-            add(
-                &link,
-                "span",
-                "initial",
-                &p.name.chars().take(1).collect::<String>(),
-            );
-            let info = add(&link, "div", "grow min-w-0", "");
-            add(&info, "strong", "", &p.name);
-            let mut subtitle = format!("{} · {}", p.origin, p.thread_name);
+            icon(&link, "folder", "folder");
+            let info = add(&link, "div", "min-w-0", "");
+            add(&info, "strong", "truncate", &p.name);
+            add(&info, "small", "truncate", &p.origin);
+            let agent = p
+                .execution
+                .as_ref()
+                .map_or("Codex", |e| agent_display(&e.orchestrator.agent));
+            let role = add(&row, "span", "agent", agent);
+            attr(&role, "title", &p.thread_name);
             if let Some(summary) = p.execution.as_ref().and_then(Execution::summary_label) {
-                subtitle.push_str(" · ");
-                subtitle.push_str(&summary);
+                add(&role, "span", "sr-only", &format!(" · {summary}"));
+                attr(&role, "title", &format!("{} · {summary}", p.thread_name));
             }
-            add(&info, "small", "", &subtitle);
-            icon(&link, "chevron-right", "");
-            let edit = button(&row, "edit", "pencil", "", self.busy);
-            attr(&edit, "title", "프로젝트 수정");
+            let count = add(&row, "span", "remaining", "…");
+            attr(&count, "id", &format!("remaining-{}", p.id));
+            let edit = button(&row, "edit", "sliders", "", false);
+            attr(&edit, "title", "프로젝트 설정");
+            attr(&edit, "aria-label", &format!("{} 설정", p.name));
             attr(&edit, "data-id", &p.id);
         }
     }
 
-    pub fn recent(projects: &[Project], mut logs: Vec<Annotation>, failed: bool) {
+    pub fn recent(projects: &[Project], mut logs: Vec<Annotation>, failed: &[String]) {
         let recent = q("#recent");
         recent.set_text_content(None);
-        if logs.is_empty() {
+        for project in projects {
+            let n = logs
+                .iter()
+                .filter(|a| a.project_id == project.id && a.status != Status::Resolved)
+                .count();
+            if let Some(el) = document().get_element_by_id(&format!("remaining-{}", project.id)) {
+                el.set_text_content(Some(&if failed.contains(&project.id) {
+                    "확인 불가".to_owned()
+                } else {
+                    format!("{n}건")
+                }));
+            }
+        }
+        if !failed.is_empty() {
             add(
                 &recent,
                 "p",
                 "",
-                if failed {
-                    "댓글을 불러오지 못했습니다."
-                } else {
-                    "첫 댓글을 등록하면 여기에 표시됩니다."
-                },
+                "일부 프로젝트의 작업을 불러오지 못했습니다.",
             );
+        } else if logs.is_empty() {
+            add(&recent, "p", "", "작업을 추가하면 여기에 표시됩니다.");
         }
         logs.sort_by_key(|a| std::cmp::Reverse(a.created_at));
         for a in logs.iter().take(4) {
@@ -334,22 +409,31 @@ impl Dashboard {
                 "href",
                 &format!("{}#{}", api::project(&p.id), api::encode(&a.id)),
             );
+            let (state, label) = a.status.badge();
+            icon(
+                &link,
+                if a.status == Status::Resolved {
+                    "verified"
+                } else {
+                    "gauge"
+                },
+                state,
+            );
             add(
                 &link,
-                "small",
-                "",
-                &format!("{} · {}", p.name, date(a.created_at)),
+                "span",
+                "truncate",
+                a.title.as_deref().unwrap_or(&a.body),
             );
-            add(&link, "div", "truncate", &a.body);
+            add(&link, "small", "truncate", &p.name);
+            add(&link, "small", state, label);
+            add(&link, "small", "when", &date(a.created_at));
         }
     }
 
-    pub fn edit(&mut self, p: Option<&Project>, agents: &AgentsState) {
-        if self.busy {
-            return;
-        }
+    fn edit(&mut self, p: Option<&Project>, agents: &AgentsState) {
         self.previous_thread = Default::default();
-        self.editing = p.map(|p| p.id.clone());
+        self.original = p.cloned();
         let fields = p.map(|p| [&p.name, &p.origin, &p.root, &p.thread_name, &p.thread_id]);
         for (i, name) in ["name", "origin", "root", "threadName", "threadId"]
             .iter()
@@ -361,15 +445,12 @@ impl Dashboard {
         self.exec = ExecForm::from_execution(p.and_then(|p| p.execution.as_ref()));
         self.form("");
         self.sync_catalog(agents);
-        if p.is_some() {
-            let _ = input("name").focus();
-        }
     }
 
     pub fn sync_catalog(&mut self, agents: &AgentsState) {
-        if self.editing.is_none()
+        if self.original.is_none()
             && self.exec.orchestrator.is_codex_default()
-            && document().get_element_by_id("register").is_some()
+            && settings().has_attribute("data-register")
             && input("threadId").value().is_empty()
             && input("threadName").value().is_empty()
             && !agents.agent("codex").is_some_and(|a| a.available)
@@ -549,7 +630,7 @@ impl Dashboard {
         picker.set_text_content(None);
         for agent in ["codex", "gemini"] {
             let available = agents.agent(agent).is_some_and(|a| a.available);
-            let saved = self.editing.is_some() && agent == self.exec.original_agent();
+            let saved = self.original.is_some() && agent == self.exec.original_agent();
             if available || agent == orch.agent || saved {
                 let mut label = agent_display(agent).to_owned();
                 if !available && agents.data.is_some() {
@@ -561,18 +642,13 @@ impl Dashboard {
             }
         }
         picker.set_value(&orch.agent);
-        let show_thread = document().get_element_by_id("register").is_some()
-            || orch.agent != self.exec.original_agent();
-        hide("#thread-fields", !show_thread);
         for (key, label) in [("name", "제목"), ("id", "ID")] {
             q(&format!("#thread-{key}-label")).set_text_content(Some(&format!(
                 "{} 대화 {label}",
                 agent_display(&orch.agent)
             )));
         }
-        for name in ["threadName", "threadId"] {
-            input(name).set_disabled(!show_thread);
-        }
+
         select("leadAgent").set_value(&self.exec.lead.agent);
         for (prefix, config, model_label, effort_label) in [
             ("orch", orch, "세션 기본값 (상속)", "기본값 (상속)"),
@@ -737,6 +813,7 @@ impl Dashboard {
             }
         }
         hide("#worker-dup", !self.exec.has_duplicates());
+        crate::dropdown::sync("#project-settings");
     }
 
     fn render_agent_status(&self, agents: &AgentsState) {
@@ -803,82 +880,87 @@ impl Dashboard {
     }
 
     fn form(&self, error: &str) {
-        let editing = self.editing.is_some();
         let approval = error.starts_with("프로젝트 승인 코드");
         hide("#approval", !approval);
-        input("approvalCode").set_disabled(!approval);
-        disable(".paper fieldset", self.busy);
-        disable(".paper .primary", self.busy);
+        input("approvalCode").set_disabled(!approval || self.busy);
+        for selector in [
+            "#execution-fields",
+            ".paper .primary",
+            "[data-action=reset]",
+            "[data-action=close-settings]",
+            "select[name=settingsProject]",
+        ] {
+            disable(selector, self.busy);
+        }
         alert(".paper [role=alert]", error);
+        crate::dropdown::sync(".settings-head");
         if approval {
             let _ = input("approvalCode").focus();
         }
-        if document().get_element_by_id("settings").is_some() {
-            disable("[data-action=close-settings]", self.busy);
-            q("#settings .primary").set_text_content(Some(if self.busy {
-                "저장 중…"
-            } else {
-                "설정 저장"
-            }));
-            return;
-        }
-        hide("[data-action=reset]", !editing);
-        disable("[data-action=reset]", self.busy);
-        q(".paper h2").set_text_content(Some(if editing {
-            "프로젝트 수정"
-        } else {
-            "프로젝트 등록"
-        }));
-        attr(
-            &q(".paper .primary use"),
-            "href",
-            if editing { "#icon-check" } else { "#icon-plus" },
-        );
-        q(".paper .primary span").set_text_content(Some(if self.busy {
+        q(".paper .primary").set_text_content(Some(if self.busy {
             "저장 중…"
-        } else if editing {
-            "수정 저장"
+        } else if self.original.is_some() {
+            "설정 저장"
         } else {
-            "프로젝트 등록"
+            "등록 후 열기"
         }));
     }
 
     pub fn submit(&mut self, projects: &[Project], agents: &AgentsState, generation: u64) {
-        if self.busy {
+        if self.busy
+            || !settings().open()
+            || settings().get_attribute("data-tab").as_deref() == Some("global")
+        {
             return;
         }
+        for (field, tab) in [
+            ("name", "basic"),
+            ("origin", "basic"),
+            ("root", "basic"),
+            ("threadName", "orchestrator"),
+            ("threadId", "orchestrator"),
+            ("approvalCode", ""),
+        ] {
+            let el = input(field);
+            if !el.check_validity() {
+                if !tab.is_empty() {
+                    self.tab(tab);
+                }
+                let _ = el.report_validity();
+                return;
+            }
+        }
         if self.exec.has_duplicates() {
+            self.tab("workers");
             self.form("같은 에이전트·모델·추론 강도 조합의 워커를 중복 등록할 수 없습니다.");
             return;
         }
-        let modal = document().get_element_by_id("settings").is_some();
-        let id = self.editing.clone();
+        let original = self.original.as_ref();
+        if let Some(saved) = original
+            && !projects.contains(saved)
+        {
+            self.form("프로젝트 설정이 변경되었습니다. 다시 열어 최신 내용을 확인하세요.");
+            return;
+        }
+        let id = original.map(|p| p.id.clone());
         let get = |k| input(k).value().trim().to_owned();
-        let mut data = if modal {
-            let Some(project) = projects.iter().find(|p| Some(&p.id) == id.as_ref()) else {
-                return;
-            };
-            if project.execution != self.exec.original_execution {
-                self.form(
-                    "실행 설정이 변경되었습니다. 설정 창을 다시 열어 최신 내용을 확인해 주세요.",
-                );
-                return;
-            }
-            json!({})
-        } else {
-            let origin = get("origin");
-            json!({
-                "name": get("name"),
-                "origin": origin.strip_suffix('/').unwrap_or(&origin),
-                "root": get("root"),
-            })
-        };
+        let mut data = json!({});
+        let origin = get("origin");
+        let origin = origin.strip_suffix('/').unwrap_or(&origin);
+        let name = get("name");
+        let root = get("root");
+        if original.is_none_or(|p| p.name != name || p.origin != origin || p.root != root) {
+            data = json!({"name":name,"origin":origin,"root":root});
+        }
         let exec = self.exec.to_execution(agents.agent("gemini"));
-        if !modal || exec.orchestrator.agent != self.exec.original_agent() {
+        if original
+            .is_none_or(|p| p.thread_name != get("threadName") || p.thread_id != get("threadId"))
+            || exec.orchestrator.agent != self.exec.original_agent()
+        {
             data["threadName"] = json!(get("threadName"));
             data["threadId"] = json!(get("threadId"));
         }
-        if modal || self.exec.original_execution.is_some() || !exec.is_default() {
+        if original.is_some() || !exec.is_default() {
             data["execution"] = json!(exec);
         }
         let code = input("approvalCode");
@@ -893,9 +975,7 @@ impl Dashboard {
         self.busy = true;
         self.form("");
         self.render_execution(agents);
-        if !modal {
-            self.list(projects);
-        }
+
         spawn_local(async move {
             let result = api::save::<Project>(&path, method, Some(data))
                 .await
@@ -911,31 +991,33 @@ impl Dashboard {
                     return;
                 }
                 match result {
-                    Ok(p) if modal => {
-                        app.home.busy = false;
-                        if let Some(w) = &mut app.workspace {
-                            w.project = p.clone();
-                            w.labels();
-                        }
-                        if let Some(item) = app.projects.iter_mut().find(|item| item.id == p.id) {
-                            *item = p;
-                        }
-                        settings().close();
-                        app.refresh();
-                    }
                     Ok(p) => {
-                        let path = api::project(&p.id);
-                        app.projects.retain(|item| item.id != p.id);
-                        app.projects.insert(0, p);
-                        app.navigate(&path);
+                        app.home.busy = false;
+                        settings().close();
+                        if id.is_none() {
+                            let path = api::project(&p.id);
+                            app.projects.insert(0, p);
+                            app.navigate(&path);
+                        } else {
+                            if let Some(w) = &mut app.workspace
+                                && w.project.id == p.id
+                                && w.project.origin == p.origin
+                                && w.project.root == p.root
+                            {
+                                w.project = p.clone();
+                            }
+                            if let Some(item) = app.projects.iter_mut().find(|item| item.id == p.id)
+                            {
+                                *item = p;
+                            }
+                            app.route();
+                            app.refresh();
+                        }
                     }
                     Err(message) => {
                         app.home.busy = false;
                         app.home.form(&message);
                         app.home.render_execution(&app.agents);
-                        if !modal {
-                            app.home.list(&app.projects);
-                        }
                     }
                 }
             });
