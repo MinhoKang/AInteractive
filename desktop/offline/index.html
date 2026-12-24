@@ -4,16 +4,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AInteractive</title>
   <style>
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.6 system-ui; background: #f7f6f1; color: #181e1b; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.6 system-ui; background: #fff; color: #171717; }
     main { max-width: 32rem; margin: 2rem; }
     h1 { font-size: 24px; }
     section, footer { display: none; }
     section:target, section:target ~ footer { display: block; }
     section:target ~ header, #api:target ~ footer a { display: none; }
-    a { color: #00694e; margin-left: 1rem; }
-    button { font: inherit; cursor: pointer; background: #00694e; color: white; padding: 9px 16px; border: none; border-radius: 9px; }
+    a { color: inherit; margin-left: 1rem; }
+    button { font: inherit; cursor: pointer; background: #171717; color: white; padding: 9px 16px; border: none; border-radius: 9px; }
   </style>
   <main>
+    <svg width="36" height="36" viewBox="12 12 76 76" fill="currentColor" aria-hidden="true">
+      <circle cx="25" cy="25" r="9"/>
+      <path d="M41 16H68Q84 16 84 32V66Q84 73 81 76L65 60 76 55Q79 53 75 52L45 42Q40 40 42 45L52 75Q53 79 55 76L60 65 76 81Q73 84 66 84H32Q16 84 16 68V41H25A16 16 0 0 0 41 25Z"/>
+    </svg>
     <section id="api"><h1>AInteractive 서버를 시작할 수 없습니다</h1>
       <p>Herdr Core와 ai-server 설치 상태, 4310·4311 포트를 확인하세요. 실행 기록은 Herdr의 rs-app에 있습니다.</p></section>
     <section id="dev"><h1>NOWZ 개발 서버에 연결할 수 없습니다</h1>
