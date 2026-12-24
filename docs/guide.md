@@ -4,7 +4,7 @@
 
 [Try the demo](#try-the-demo) · [Connect your project](#connect-your-project) · [From task to review](#from-task-to-review) · [Execution settings](#execution-settings) · [Troubleshooting](#troubleshooting) · [Development and verification](#development-and-verification) · [How it works](#how-it-works)
 
-The app and demos use Korean labels, shown here in parentheses.
+AInteractive opens in English. To change languages, open **Settings → Language** on the project home screen or **Project settings → App settings → Language** in a workspace. Korean labels appear in parentheses below. The sample projects keep their own interface language.
 
 ## Before you start
 
@@ -51,7 +51,7 @@ Copy the path printed by the first command into **Local repository path (로컬 
 1. Open a local thread in the Codex app to receive demo requests. [Register the project](#register-the-project) using the details for **모래 서재**.
 2. Open **모래 서재** in AInteractive and look for **Connected (연결됨)**. In **Browse (탐색)** mode, click **Demo login (데모 로그인)**, then **Forward message (메시지 전달)**.
 3. Click **Add task (작업 추가)** and select **Send (보내기)**. Write “Disable Send when no chat rooms are selected. Enable it when at least one is selected.” Click **Add (추가)**.
-4. When the job finishes, compare the button with zero rooms selected and with one selected. Review the files and check results under **Activity (작업 기록)** and **Checks (검증 결과)**, then click **Complete task (작업 완료)**.
+4. When the job finishes, compare the button with zero rooms selected and with one selected. Review the files and check results under **Task history (작업 기록)** and **Checks (검증 결과)**, then click **Mark as done (작업 완료)**.
 
 This demo consumes AI quota and edits files in `fixtures/project-a/src/`. To exercise the workflow without calling a model, run the [automated checks](#automated-checks).
 
@@ -111,12 +111,12 @@ Navigate to the screen and click **Add task (작업 추가)**. A single task can
 | Confirm | Click **Write task (작업 작성)** or press Enter inside the preview |
 | Cancel | Press Esc |
 
-Enter an optional **Task name (작업명)** and the requested changes in **Task details (작업 내용)**. Click **Add (추가)** to pin the task and send it to the connected conversation.
+Enter an optional **Task title (작업명)** and the requested changes in **Task description (작업 내용)**. Click **Add (추가)** to pin the task and send it to the connected conversation.
 
 1. The **orchestrator** receives the request in the linked Codex or Gemini thread and delegates it to a lead. Questions and the final report return to that thread.
 2. The **lead** reviews the code and available resources and assigns each worker a separate set of files.
 3. Each **worker** checks the original files and records its changes. The lead reviews the diff and check results and requests revisions if needed.
-4. For **Reply needed (답변 필요)**, answer in the linked thread. For **Review requested (검토 필요)**, open the pin, review **Activity (작업 기록)** and **Checks (검증 결과)** in the bottom panel, try the UI, then click **Complete task (작업 완료)**.
+4. For **Needs input (답변 필요)**, answer in the linked thread. For **Ready for review (검토 필요)**, open the pin, review **Task history (작업 기록)** and **Checks (검증 결과)** in the bottom panel, try the UI, then click **Mark as done (작업 완료)**.
 
 Workers look under the registered root's `src/` for UI files related to the selection. They read up to 16 files and 64,000 bytes total per pass. They stop writing if a target file has uncommitted changes before the first edit or changes unexpectedly during the job. See [supported files, review, and recovery](daemon.md).
 
@@ -140,7 +140,7 @@ Gemini defaults to **Gemini Neon High**. If that model is missing from the orche
 - **Priority (우선순위)** picks the first available worker in the list.
 - **Most quota remaining (잔여량 우선)** compares each candidate's lowest known remaining percentage across its usage limits and picks the highest. Ties favor the earliest reset. If all quotas are unknown, list order wins.
 
-Under **Global settings (전체 설정)**, expand **Global concurrency (전체 동시 실행 한도)**, edit the limits, and click **Save global limits (전체 한도 저장)**. Model changes apply to new tasks. Concurrency limits take effect at the next job start. Lowering a limit leaves running jobs alone. See [project settings and defaults](registration.md).
+Under **App settings (전체 설정)**, expand **Global concurrency limits (전체 동시 실행 한도)**, edit the limits, and click **Save limits (전체 한도 저장)**. Model changes apply to new tasks. Concurrency limits take effect at the next job start. Lowering a limit leaves running jobs alone. See [project settings and defaults](registration.md).
 
 ### When a job is queued
 

@@ -4,7 +4,7 @@
 
 [Probar el ejemplo](#probar-el-ejemplo) · [Conectar tu proyecto](#conectar-tu-proyecto) · [Del comentario a la revisión](#del-comentario-a-la-revisión) · [Ajustes de ejecución](#ajustes-de-ejecución) · [Solución de problemas](#solución-de-problemas) · [Desarrollo y verificación](#desarrollo-y-verificación) · [Cómo funciona](#cómo-funciona)
 
-La aplicación y los ejemplos están en coreano. Los nombres originales aparecen entre paréntesis.
+La aplicación se abre en inglés. Selecciona **Español** en **Settings → Language** desde el inicio o en **Project settings → App settings → Language** desde el espacio de trabajo. Los proyectos de ejemplo siguen en coreano.
 
 ## Antes de empezar
 
