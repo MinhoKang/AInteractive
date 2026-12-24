@@ -50,7 +50,7 @@ pub fn disable(selector: &str, disabled: bool) {
 }
 pub fn alert(selector: &str, message: &str) {
     let el = q(selector);
-    el.set_text_content(Some(message));
+    el.set_text_content(Some(crate::i18n::t(message)));
     flag(&el, "hidden", message.is_empty());
 }
 
@@ -116,6 +116,6 @@ pub fn date(ms: u64) -> String {
     )
     .unwrap();
     js_sys::Date::new(&JsValue::from_f64(ms as f64))
-        .to_locale_string("ko-KR", &options)
+        .to_locale_string(crate::i18n::locale(), &options)
         .into()
 }

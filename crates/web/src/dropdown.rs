@@ -125,6 +125,9 @@ fn open(button: &Element) {
         let option = add(&list, "div", "", "");
         option.set_id(&format!("dropdown-option-{i}"));
         attr(&option, "role", "option");
+        if let Some(lang) = source.get_attribute("lang") {
+            attr(&option, "lang", &lang);
+        }
         attr(&option, "data-index", &i.to_string());
         attr(
             &option,

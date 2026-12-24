@@ -1,3 +1,4 @@
+use crate::i18n::{self, t};
 use crate::{api, dom::*, model::*, with_workspace};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
@@ -40,9 +41,9 @@ impl Selection {
 
     pub fn finish_label(&self) -> &'static str {
         if self.attach.is_some() {
-            "선택 완료"
+            t("선택 완료")
         } else {
-            "작업 작성"
+            t("작업 작성")
         }
     }
 
@@ -95,8 +96,8 @@ fn clean_path(value: &str) -> Option<String> {
 
 impl Workspace {
     pub fn mount(project: Project) -> Self {
-        q("#worktools").set_inner_html(include_str!("toolbar.html"));
-        q("#page").set_inner_html(include_str!("workspace.html"));
+        i18n::mount(&q("#worktools"), include_str!("toolbar.html"));
+        i18n::mount(&q("#page"), include_str!("workspace.html"));
         let frame: HtmlIFrameElement = q("iframe").unchecked_into();
         let onload = Closure::<dyn Fn()>::new(|| with_workspace(|w| w.restart())).into_js_value();
         frame.set_onload(Some(onload.unchecked_ref()));
@@ -132,7 +133,7 @@ impl Workspace {
 
     pub fn labels(&self) {
         self.frame
-            .set_title(&format!("{} 미리보기", self.project.name));
+            .set_title(&i18n::format("{} 미리보기", &[&self.project.name]));
         let el = q(".panelhead small");
         attr(&el, "title", &self.project.thread_name);
         let agent = self
@@ -150,15 +151,18 @@ impl Workspace {
         attr(
             &q("[data-action=models]"),
             "title",
-            &format!(
+            &i18n::format(
                 "오케스트레이터: {}\n리드: {}\n워커: {}",
-                label(&exec.orchestrator),
-                label(&exec.lead),
-                exec.workers
-                    .iter()
-                    .map(label)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                &[
+                    &label(&exec.orchestrator),
+                    &label(&exec.lead),
+                    &exec
+                        .workers
+                        .iter()
+                        .map(label)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ],
             ),
         );
     }
@@ -215,14 +219,16 @@ impl Workspace {
         let Some(path) = clean_path(value) else {
             alert(
                 "#path-error",
-                "/로 시작하는 경로만 입력하세요. 매개변수는 제외하세요.",
+                t("/로 시작하는 경로만 입력하세요. 매개변수는 제외하세요."),
             );
             return false;
         };
         if path.contains(":redacted") {
             alert(
                 "#path-error",
-                "일부 경로가 가려져 이동하거나 새로고침할 수 없습니다. 미리보기에서 직접 해당 화면을 열어 주세요.",
+                t(
+                    "일부 경로가 가려져 이동하거나 새로고침할 수 없습니다. 미리보기에서 직접 해당 화면을 열어 주세요.",
+                ),
             );
             self.focus = None;
             return false;
@@ -251,7 +257,7 @@ impl Workspace {
         self.missing.clear();
         self.ready = false;
         self.session = uuid();
-        self.connection("연결 중", "");
+        self.connection(t("연결 중"), "");
         self.handshake();
         let session = self.session.clone();
         let origin = self.project.origin.clone();
@@ -267,11 +273,11 @@ impl Workspace {
                             return;
                         }
                         if online {
-                            w.connection("스크립트 응답 없음","개발용 스크립트가 없는 프로젝트는 ‘Chrome에서 연결’을 눌러 전용 창에서 여세요.");
+                            w.connection(t("스크립트 응답 없음"),t("개발용 스크립트가 없는 프로젝트는 ‘Chrome에서 연결’을 눌러 전용 창에서 여세요."));
                         } else {
                             w.connection(
-                                "서버 연결 불가",
-                                "개발 서버에 연결할 수 없습니다. 실행 상태와 주소를 확인하세요.",
+                                t("서버 연결 불가"),
+                                t("개발 서버에 연결할 수 없습니다. 실행 상태와 주소를 확인하세요."),
                             );
                         }
                     });
@@ -341,7 +347,7 @@ impl Workspace {
             return;
         }
         let pins = Self::pin_list(&self.items, self.draft.as_ref());
-        self.send(json!({"type":"pins","pins":pins,"draftId":self.draft.as_ref().map(|d| &d.id)}));
+        self.send(json!({"type":"pins","pins":pins,"taskLabel":t("작업 번호"),"limitLabel":t("최대 20개까지 선택할 수 있습니다"),"draftId":self.draft.as_ref().map(|d| &d.id)}));
     }
 
     fn pin_list(items: &[Annotation], draft: Option<&Draft>) -> Vec<Value> {
@@ -401,7 +407,7 @@ impl Workspace {
                     return;
                 }
                 self.ready = true;
-                self.connection("연결됨", "");
+                self.connection(t("연결됨"), "");
                 self.mode();
                 self.pins();
                 if let Some(id) = &self.focus {
@@ -549,7 +555,7 @@ impl Workspace {
             "preview" => {
                 let id = self.project.id.clone();
                 disable("#preview", true);
-                alert("#preview-status", "전용 Chrome 창을 여는 중…");
+                alert("#preview-status", t("전용 Chrome 창을 여는 중…"));
                 spawn_local(async move {
                     let path = format!("{}/preview", api::project(&id));
                     let result = api::save::<Value>(&path, "POST", None).await;
@@ -562,12 +568,12 @@ impl Workspace {
                             return;
                         }
                         let message = match &result {
-                            Ok(_) => {
-                                "새 Chrome 창에서 로그인한 뒤 ‘작업 추가’을 눌러 요소를 선택하세요."
-                            }
-                            Err(e) if e == "경로를 찾을 수 없습니다." => {
-                                "실행 중인 서버는 이전 버전입니다. AInteractive 폴더에서 AInteractive.command를 열거나 서버를 재시작하세요."
-                            }
+                            Ok(_) => t(
+                                "새 Chrome 창에서 로그인한 뒤 ‘작업 추가’을 눌러 요소를 선택하세요.",
+                            ),
+                            Err(e) if e == "경로를 찾을 수 없습니다." => t(
+                                "실행 중인 서버는 이전 버전입니다. AInteractive 폴더에서 AInteractive.command를 열거나 서버를 재시작하세요.",
+                            ),
                             Err(e) => e,
                         };
                         alert("#preview-status", message);
@@ -641,7 +647,7 @@ mod tests {
     #[test]
     fn drag_is_only_a_preview_and_retained_pending_targets_can_finish_once() {
         let mut selection = Selection::default();
-        assert_eq!(selection.finish_label(), "작업 작성");
+        assert_eq!(selection.finish_label(), "Write task");
         assert!(!selection.begin_finish());
         selection.progress.count = 3;
         selection.progress.preview = true;
@@ -661,7 +667,7 @@ mod tests {
             attach: Some("id".into()),
             ..Default::default()
         };
-        assert_eq!(selection.finish_label(), "선택 완료");
+        assert_eq!(selection.finish_label(), "Finish selection");
         selection.progress.invalid = true;
         assert!(!selection.begin_finish());
         selection.progress.count = 2;
@@ -681,7 +687,7 @@ mod tests {
             }
         });
         let items: Vec<Annotation> = serde_json::from_value(json!([sample])).unwrap();
-        assert_eq!(items[0].status.badge().1, "검토 필요");
+        assert_eq!(items[0].status.badge().1, "Ready for review");
         assert!(
             Workspace::pin_list(&items, None)[0]["target"]
                 .get("additionalTargets")

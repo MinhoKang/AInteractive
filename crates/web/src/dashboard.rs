@@ -1,3 +1,4 @@
+use crate::i18n::{self, t};
 use crate::{
     AgentsState, api,
     dom::*,
@@ -129,12 +130,12 @@ pub struct Dashboard {
 
 pub(crate) fn effort_label(effort: &str) -> String {
     match effort {
-        "none" => "없음 (none)".into(),
-        "minimal" => "최소 (minimal)".into(),
-        "low" => "낮음 (low)".into(),
-        "medium" => "보통 (medium)".into(),
-        "high" => "높음 (high)".into(),
-        "xhigh" => "매우 높음 (xhigh)".into(),
+        "none" => t("없음 (none)").into(),
+        "minimal" => t("최소 (minimal)").into(),
+        "low" => t("낮음 (low)").into(),
+        "medium" => t("보통 (medium)").into(),
+        "high" => t("높음 (high)").into(),
+        "xhigh" => t("매우 높음 (xhigh)").into(),
         other => other.to_owned(),
     }
 }
@@ -259,7 +260,7 @@ pub fn settings() -> HtmlDialogElement {
 
 impl Dashboard {
     pub fn mount_execution(&mut self, agents: &AgentsState) {
-        q("#execution-fields").set_inner_html(include_str!("execution.html"));
+        i18n::mount(&q("#execution-fields"), include_str!("execution.html"));
         limit_options("maxLeads");
         limit_options("maxWorkersPerLead");
         self.sync_catalog(agents);
@@ -292,11 +293,11 @@ impl Dashboard {
         flag(&settings(), "data-register", register);
         flag(&settings(), "data-global-only", !register && p.is_none());
         q("#settings-title").set_text_content(Some(if register {
-            "프로젝트 등록"
+            t("프로젝트 등록")
         } else if p.is_some() {
-            "프로젝트 설정"
+            t("프로젝트 설정")
         } else {
-            "전체 설정"
+            t("전체 설정")
         }));
         self.edit(p, agents);
         self.tab(if register { "basic" } else { tab });
@@ -366,8 +367,8 @@ impl Dashboard {
             let count = add(&row, "span", "remaining", "…");
             attr(&count, "id", &format!("remaining-{}", p.id));
             let edit = button(&row, "edit", "sliders", "", false);
-            attr(&edit, "title", "프로젝트 설정");
-            attr(&edit, "aria-label", &format!("{} 설정", p.name));
+            attr(&edit, "title", t("프로젝트 설정"));
+            attr(&edit, "aria-label", &i18n::format("{} 설정", &[&p.name]));
             attr(&edit, "data-id", &p.id);
         }
     }
@@ -382,9 +383,9 @@ impl Dashboard {
                 .count();
             if let Some(el) = document().get_element_by_id(&format!("remaining-{}", project.id)) {
                 el.set_text_content(Some(&if failed.contains(&project.id) {
-                    "확인 불가".to_owned()
+                    t("확인 불가").to_owned()
                 } else {
-                    format!("{n}건")
+                    i18n::format("{}건", &[&n])
                 }));
             }
         }
@@ -393,10 +394,10 @@ impl Dashboard {
                 &recent,
                 "p",
                 "",
-                "일부 프로젝트의 작업을 불러오지 못했습니다.",
+                t("일부 프로젝트의 작업을 불러오지 못했습니다."),
             );
         } else if logs.is_empty() {
-            add(&recent, "p", "", "작업을 추가하면 여기에 표시됩니다.");
+            add(&recent, "p", "", t("작업을 추가하면 여기에 표시됩니다."));
         }
         logs.sort_by_key(|a| std::cmp::Reverse(a.created_at));
         for a in logs.iter().take(4) {
@@ -614,9 +615,9 @@ impl Dashboard {
         }
         disable("#refresh-agents", self.busy || agents.loading);
         q("#refresh-agents span").set_text_content(Some(if agents.loading {
-            "불러오는 중…"
+            t("불러오는 중…")
         } else {
-            "새로고침"
+            t("새로고침")
         }));
         self.render_agent_status(agents);
 
@@ -634,7 +635,7 @@ impl Dashboard {
             if available || agent == orch.agent || saved {
                 let mut label = agent_display(agent).to_owned();
                 if !available && agents.data.is_some() {
-                    label.push_str(" (미연결)");
+                    label.push_str(t(" (미연결)"));
                 }
                 let option = add(&picker, "option", "", &label);
                 attr(&option, "value", agent);
@@ -642,17 +643,15 @@ impl Dashboard {
             }
         }
         picker.set_value(&orch.agent);
-        for (key, label) in [("name", "제목"), ("id", "ID")] {
-            q(&format!("#thread-{key}-label")).set_text_content(Some(&format!(
-                "{} 대화 {label}",
-                agent_display(&orch.agent)
-            )));
+        for (key, label) in [("name", "{} 대화 제목"), ("id", "{} 대화 ID")] {
+            q(&format!("#thread-{key}-label"))
+                .set_text_content(Some(&i18n::format(label, &[&agent_display(&orch.agent)])));
         }
 
         select("leadAgent").set_value(&self.exec.lead.agent);
         for (prefix, config, model_label, effort_label) in [
-            ("orch", orch, "세션 기본값 (상속)", "기본값 (상속)"),
-            ("lead", &self.exec.lead, "Codex 기본값", "기본값"),
+            ("orch", orch, t("세션 기본값 (상속)"), t("기본값 (상속)")),
+            ("lead", &self.exec.lead, t("Codex 기본값"), t("기본값")),
         ] {
             let gemini = config.agent == "gemini";
             populate_select(
@@ -668,7 +667,7 @@ impl Dashboard {
             let effort = select(&format!("{prefix}Effort"));
             effort.set_disabled(gemini);
             if gemini {
-                populate_select(&effort, Some("모델에 포함"), &[], "");
+                populate_select(&effort, Some(t("모델에 포함")), &[], "");
             } else {
                 populate_select(
                     &effort,
@@ -689,9 +688,9 @@ impl Dashboard {
             );
         }
         let hint = match self.exec.mode.as_str() {
-            "priority" => "설정한 순서대로 사용 가능한 첫 워커를 선택합니다.",
-            "usage" => "남은 사용량(5시간/주간 최소)이 많은 워커를 자동으로 선택합니다.",
-            _ => "선택한 단일 워커로만 실행합니다. (기존 프로젝트 기본값: Codex)",
+            "priority" => t("설정한 순서대로 사용 가능한 첫 워커를 선택합니다."),
+            "usage" => t("남은 사용량(5시간/주간 최소)이 많은 워커를 자동으로 선택합니다."),
+            _ => t("선택한 단일 워커로만 실행합니다. (기존 프로젝트 기본값: Codex)"),
         };
         q("#exec-mode-hint").set_text_content(Some(hint));
 
@@ -734,13 +733,18 @@ impl Dashboard {
             let card = add(&list, "div", "exec-card", "");
             if !is_fixed {
                 let head = add(&card, "div", "exec-worker-head", "");
-                add(&head, "span", "badge", &format!("{}순위", idx + 1));
+                add(
+                    &head,
+                    "span",
+                    "badge",
+                    &i18n::format("{}순위", &[&(idx + 1)]),
+                );
                 add(&head, "strong", "", agent_display(&worker.agent));
                 let actions = add(&head, "div", "exec-worker-actions", "");
                 let up = button(&actions, "move-worker", "", "↑", self.busy || idx == 0);
                 up.set_class_name("exec-mini");
                 attr(&up, "type", "button");
-                attr(&up, "title", "위로 이동");
+                attr(&up, "title", t("위로 이동"));
                 attr(&up, "data-idx", &idx.to_string());
                 attr(&up, "data-dir", "up");
                 let down = button(
@@ -752,14 +756,14 @@ impl Dashboard {
                 );
                 down.set_class_name("exec-mini");
                 attr(&down, "type", "button");
-                attr(&down, "title", "아래로 이동");
+                attr(&down, "title", t("아래로 이동"));
                 attr(&down, "data-idx", &idx.to_string());
                 attr(&down, "data-dir", "down");
                 let del = button(
                     &actions,
                     "remove-worker",
                     "",
-                    "삭제",
+                    t("삭제"),
                     self.busy || visible_count <= 1,
                 );
                 del.set_class_name("exec-mini");
@@ -768,7 +772,7 @@ impl Dashboard {
             }
             if worker.agent == "gemini" {
                 let wrap = add(&card, "div", "", "");
-                let lbl = add(&wrap, "label", "", "모델");
+                let lbl = add(&wrap, "label", "", t("모델"));
                 let sel_el = add(&lbl, "select", "", "");
                 attr(&sel_el, "data-worker-field", "model");
                 attr(&sel_el, "data-idx", &idx.to_string());
@@ -783,30 +787,30 @@ impl Dashboard {
                     &wrap,
                     "small",
                     "exec-note",
-                    "Gemini 모델 ID에 추론 강도가 포함됩니다.",
+                    t("Gemini 모델 ID에 추론 강도가 포함됩니다."),
                 );
             } else {
                 let grid = add(&card, "div", "exec-grid", "");
-                let model_lbl = add(&grid, "label", "", "모델");
+                let model_lbl = add(&grid, "label", "", t("모델"));
                 let model_el = add(&model_lbl, "select", "", "");
                 attr(&model_el, "data-worker-field", "model");
                 attr(&model_el, "data-idx", &idx.to_string());
                 let model_sel: HtmlSelectElement = model_el.unchecked_into();
                 populate_select(
                     &model_sel,
-                    Some("Codex 기본값"),
+                    Some(t("Codex 기본값")),
                     &codex_models,
                     &worker.model,
                 );
 
-                let effort_lbl = add(&grid, "label", "", "추론 강도");
+                let effort_lbl = add(&grid, "label", "", t("추론 강도"));
                 let effort_el = add(&effort_lbl, "select", "", "");
                 attr(&effort_el, "data-worker-field", "effort");
                 attr(&effort_el, "data-idx", &idx.to_string());
                 let effort_sel: HtmlSelectElement = effort_el.unchecked_into();
                 populate_select(
                     &effort_sel,
-                    Some("기본값"),
+                    Some(t("기본값")),
                     &codex_effort_options(codex_cat, &worker.model),
                     &worker.effort,
                 );
@@ -824,7 +828,7 @@ impl Dashboard {
                 &box_el,
                 "div",
                 "exec-status-msg",
-                "에이전트 모델과 잔여 사용량을 확인하는 중…",
+                t("에이전트 모델과 잔여 사용량을 확인하는 중…"),
             );
             return;
         }
@@ -833,7 +837,9 @@ impl Dashboard {
                 &box_el,
                 "div",
                 "exec-status-msg",
-                "에이전트 상태 확인 불가 (알 수 없음 · 오프라인 상태에서도 프로젝트를 저장할 수 있습니다.)",
+                t(
+                    "에이전트 상태 확인 불가 (알 수 없음 · 오프라인 상태에서도 프로젝트를 저장할 수 있습니다.)",
+                ),
             );
             return;
         }
@@ -850,22 +856,22 @@ impl Dashboard {
             );
             add(&top, "span", "", agent_display(key));
             let state_text = match info {
-                Some(a) if a.available => "연결됨",
-                Some(_) => "미연결",
-                None => "확인 불가",
+                Some(a) if a.available => t("연결됨"),
+                Some(_) => t("미연결"),
+                None => t("확인 불가"),
             };
             add(&top, "small", "ml-auto", state_text);
             let usage = match info.and_then(|a| a.remaining) {
                 Some(rem) => {
-                    let mut line = format!("잔여 {rem}%");
+                    let mut line = i18n::format("잔여 {}%", &[&rem]);
                     if let Some(ts) = info.and_then(|a| a.reset_at)
                         && ts > 0
                     {
-                        line.push_str(&format!(" · 초기화 {}", date((ts as u64) * 1000)));
+                        line.push_str(&i18n::format(" · 초기화 {}", &[&date((ts as u64) * 1000)]));
                     }
                     line
                 }
-                None => "잔여량 알 수 없음".to_owned(),
+                None => t("잔여량 알 수 없음").to_owned(),
             };
             add(&chip, "small", "", &usage);
         }
@@ -874,7 +880,7 @@ impl Dashboard {
                 &box_el,
                 "div",
                 "exec-status-msg",
-                "최신 상태 새로고침에 실패해 이전 정보를 표시하고 있습니다.",
+                t("최신 상태 새로고침에 실패해 이전 정보를 표시하고 있습니다."),
             );
         }
     }
@@ -898,11 +904,11 @@ impl Dashboard {
             let _ = input("approvalCode").focus();
         }
         q(".paper .primary").set_text_content(Some(if self.busy {
-            "저장 중…"
+            t("저장 중…")
         } else if self.original.is_some() {
-            "설정 저장"
+            t("설정 저장")
         } else {
-            "등록 후 열기"
+            t("등록 후 열기")
         }));
     }
 
@@ -932,14 +938,18 @@ impl Dashboard {
         }
         if self.exec.has_duplicates() {
             self.tab("workers");
-            self.form("같은 에이전트·모델·추론 강도 조합의 워커를 중복 등록할 수 없습니다.");
+            self.form(t(
+                "같은 에이전트·모델·추론 강도 조합의 워커를 중복 등록할 수 없습니다.",
+            ));
             return;
         }
         let original = self.original.as_ref();
         if let Some(saved) = original
             && !projects.contains(saved)
         {
-            self.form("프로젝트 설정이 변경되었습니다. 다시 열어 최신 내용을 확인하세요.");
+            self.form(t(
+                "프로젝트 설정이 변경되었습니다. 다시 열어 최신 내용을 확인하세요.",
+            ));
             return;
         }
         let id = original.map(|p| p.id.clone());

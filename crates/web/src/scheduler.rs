@@ -1,3 +1,4 @@
+use crate::i18n::{self, t};
 use crate::{
     App, api,
     dashboard::effort_label,
@@ -62,10 +63,10 @@ fn project_name<'a>(projects: &'a [Project], id: &'a str) -> &'a str {
 
 fn role_label(role: &str) -> &str {
     match role {
-        "supervisor" => "감독자",
-        "lead" => "리드",
-        "worker" => "워커",
-        "review" => "검토",
+        "supervisor" => t("감독자"),
+        "lead" => t("리드"),
+        "worker" => t("워커"),
+        "review" => t("검토"),
         other => other,
     }
 }
@@ -75,57 +76,60 @@ impl ActiveJob {
         let agent = self.agent.as_deref().unwrap_or_default();
         let model = self.model.as_deref().unwrap_or_default();
         if agent.is_empty() && model.is_empty() {
-            return "에이전트·모델 선택 대기".into();
+            return t("에이전트·모델 선택 대기").into();
         }
         let model = if !model.is_empty() {
             model
         } else if self.role == "lead" {
-            "기본 모델"
+            t("기본 모델")
         } else {
-            "모델 확인 대기"
+            t("모델 확인 대기")
         };
         let effort = match self.effort.as_deref() {
             Some(value) if !value.is_empty() => effort_label(value),
-            _ if agent == "gemini" => "모델에 포함".into(),
-            None => "확인 대기".into(),
-            _ => "기본값".into(),
+            _ if agent == "gemini" => t("모델에 포함").into(),
+            None => t("확인 대기").into(),
+            _ => t("기본값").into(),
         };
-        format!("{} · {model} · 추론 강도 {effort}", agent_display(agent))
+        i18n::format(
+            "{} · {} · 추론 강도 {}",
+            &[&agent_display(agent), &model, &effort],
+        )
     }
 }
 
 impl Resource {
     fn label(&self) -> String {
         let state = if self.ready {
-            "실행 가능"
+            t("실행 가능")
         } else {
-            "실행 대기"
+            t("실행 대기")
         };
         let mut parts = vec![state.to_owned()];
         if !self.reason.is_empty() {
-            parts.push(self.reason.clone());
+            parts.push(t(&self.reason).to_owned());
         }
         if let Some(cpu) = self.cpu_percent {
             parts.push(format!("CPU {cpu:.0}%"));
         }
         if let Some(ram) = self.available_mb {
-            parts.push(format!("가용 메모리 {ram:.0}MB"));
+            parts.push(i18n::format("가용 메모리 {}MB", &[&format!("{:.0}", ram)]));
         }
         if !self.pressure.is_empty() {
             let pressure = match self.pressure.as_str() {
-                "normal" => "정상",
-                "warning" => "주의",
-                "critical" => "위험",
-                "unknown" => "확인 불가",
-                other => other,
+                "normal" => t("정상"),
+                "warning" => t("주의"),
+                "critical" => t("위험"),
+                "unknown" => t("확인 불가"),
+                other => t(other),
             };
-            parts.push(format!("메모리 압력 {pressure}"));
+            parts.push(i18n::format("메모리 압력 {}", &[&pressure]));
         }
         if let Some(swap) = self.swap_mb {
-            parts.push(format!("스왑 {swap:.0}MB"));
+            parts.push(i18n::format("스왑 {}MB", &[&format!("{:.0}", swap)]));
         }
         if let Some(delta) = self.swap_delta_mb {
-            parts.push(format!("스왑 변화 {delta:+.0}MB"));
+            parts.push(i18n::format("스왑 변화 {}MB", &[&format!("{:+.0}", delta)]));
         }
         parts.join(" · ")
     }
@@ -135,9 +139,14 @@ impl Waiting {
     fn label(&self, projects: &[Project]) -> String {
         let project = project_name(projects, &self.project_id);
         let role = role_label(&self.role);
-        format!(
-            "{project} · {:.8} · {role} 대기 · {}",
-            self.annotation_id, self.reason
+        i18n::format(
+            "{} · {} · {} 대기 · {}",
+            &[
+                &project,
+                &format!("{:.8}", self.annotation_id),
+                &role,
+                &t(&self.reason),
+            ],
         )
     }
 }
@@ -157,32 +166,40 @@ impl Snapshot {
                 &row,
                 "strong",
                 "",
-                &format!("{project} · {role} · {}", job.status),
+                &format!("{project} · {role} · {}", t(&job.status)),
             );
             add(&row, "div", "", &job.selection());
             let ids = add(
                 &row,
                 "small",
                 "",
-                &format!("작업 {:.8} · 실행 {:.8}", job.annotation_id, job.job_id),
+                &i18n::format(
+                    "작업 {} · 실행 {}",
+                    &[
+                        &format!("{:.8}", job.annotation_id),
+                        &format!("{:.8}", job.job_id),
+                    ],
+                ),
             );
             attr(
                 &ids,
                 "title",
-                &format!("작업 {} · 실행 {}", job.annotation_id, job.job_id),
+                &i18n::format("작업 {} · 실행 {}", &[&job.annotation_id, &job.job_id]),
             );
         }
         list.set_scroll_top(scroll);
     }
 
     fn render(&self, projects: &[Project], saved: bool) {
-        let status = format!(
+        let status = i18n::format(
             "전체 리드 {}/{} · 워커 {}/{} · 대기 {}건",
-            self.active_leads,
-            self.max_leads,
-            self.active_workers,
-            self.max_workers,
-            self.queue.len()
+            &[
+                &self.active_leads,
+                &self.max_leads,
+                &self.active_workers,
+                &self.max_workers,
+                &self.queue.len(),
+            ],
         );
         q("#scheduler-status").set_text_content(Some(&status));
         let resource = q("#scheduler-resource");
@@ -190,9 +207,9 @@ impl Snapshot {
         flag(&resource, "data-waiting", !self.resource.ready);
         if let Some(el) = document().get_element_by_id("activity") {
             let label = if !self.resource.ready {
-                "실행 대기".to_owned()
+                t("실행 대기").to_owned()
             } else if self.queue.is_empty() && self.active.is_empty() {
-                "실행 현황".to_owned()
+                t("실행 현황").to_owned()
             } else {
                 status
             };
@@ -235,10 +252,11 @@ impl App {
         if let Some(host) = document().get_element_by_id("scheduler")
             && document().get_element_by_id("scheduler-status").is_none()
         {
-            host.set_inner_html(include_str!("scheduler.html"));
+            i18n::mount(&host, include_str!("scheduler.html"));
+            select("language").set_value(i18n::locale());
             limit_options("globalMaxLeads");
             limit_options("globalMaxWorkers");
-            crate::dropdown::sync("#scheduler-form");
+            crate::dropdown::sync("#scheduler");
             self.poll_scheduler();
         }
     }
@@ -264,7 +282,10 @@ impl App {
                 }
                 match result {
                     Ok(data) => data.render(&app.projects, false),
-                    Err(_) => alert("#scheduler-error", "최신 실행 현황을 불러오지 못했습니다."),
+                    Err(_) => alert(
+                        "#scheduler-error",
+                        t("최신 실행 현황을 불러오지 못했습니다."),
+                    ),
                 }
             });
         });
@@ -283,7 +304,7 @@ impl App {
         self.saving_limits = true;
         self.limits_revision += 1;
         disable("#scheduler-form fieldset", true);
-        q("#scheduler-result").set_text_content(Some("저장 중…"));
+        q("#scheduler-result").set_text_content(Some(t("저장 중…")));
         spawn_local(async move {
             let body = json!({"maxLeads": leads, "maxWorkers": workers});
             let result = api::save::<Snapshot>("/scheduler", "PATCH", Some(body)).await;
@@ -295,14 +316,14 @@ impl App {
                 let message = match result {
                     Ok(data) => {
                         data.render(&app.projects, true);
-                        "전체 한도를 저장했습니다.".to_owned()
+                        t("전체 한도를 저장했습니다.").to_owned()
                     }
                     Err(message) => {
                         disable("#scheduler-form fieldset", false);
                         message
                     }
                 };
-                q("#scheduler-result").set_text_content(Some(&message));
+                q("#scheduler-result").set_text_content(Some(t(&message)));
             });
         });
     }
@@ -319,17 +340,17 @@ mod tests {
             "role":"lead","agent":"codex","model":"","effort":"","status":"변경 검토 중"
         }))
         .unwrap();
-        assert_eq!(job.selection(), "Codex · 기본 모델 · 추론 강도 기본값");
+        assert_eq!(job.selection(), "Codex · Default model · Effort Default");
         job.role = "worker".into();
         job.agent = None;
-        assert_eq!(job.selection(), "에이전트·모델 선택 대기");
+        assert_eq!(job.selection(), "Waiting for agent and model");
         job.agent = Some("gemini".into());
         job.model = Some("gemini-4-neon-medium".into());
         assert_eq!(
             job.selection(),
-            "Gemini · gemini-4-neon-medium · 추론 강도 모델에 포함"
+            "Gemini · gemini-4-neon-medium · Effort Set by model"
         );
-        assert_eq!(role_label("supervisor"), "감독자");
+        assert_eq!(role_label("supervisor"), "Supervisor");
     }
 
     #[test]
@@ -344,11 +365,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             state.resource.label(),
-            "실행 대기 · 메모리 부족 · 가용 메모리 540MB · 메모리 압력 높음"
+            "Waiting · Low memory · 540 MB available · Memory pressure · High"
         );
         assert_eq!(
             state.queue[0].label(&[]),
-            "demo · abcdef12 · 워커 대기 · 전체 워커 한도 대기"
+            "demo · abcdef12 · Worker queued · Global worker limit"
         );
         assert_eq!(limit("0"), None);
         assert_eq!(limit("1"), Some(1));

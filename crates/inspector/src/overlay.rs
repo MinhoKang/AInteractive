@@ -241,7 +241,7 @@ impl Inspector {
                     if overflow {
                         let warning: HtmlElement =
                             self.document.create_element("div")?.unchecked_into();
-                        warning.set_text_content(Some("최대 20개까지 선택할 수 있습니다"));
+                        warning.set_text_content(Some(&self.limit_label));
                         warning.style().set_css_text("position:fixed;top:8px;left:8px;background:#b91c1c;color:white;padding:6px 10px;border-radius:5px;font:600 13px sans-serif;pointer-events:none");
                         self.overlay.outlines.append_child(&warning)?;
                     } else {
@@ -298,7 +298,8 @@ impl Inspector {
                 let top = rect.top() - 8.;
                 let pointer = if self.selecting { "none" } else { "auto" };
                 button.set_text_content(Some(&pin.number.to_string()));
-                button.set_attribute("aria-label", &format!("작업 {}", pin.number))?;
+                button
+                    .set_attribute("aria-label", &format!("{} {}", self.task_label, pin.number))?;
                 button.style().set_css_text(&format!("position:fixed;left:{left}px;top:{top}px;pointer-events:{pointer};cursor:pointer;background:#272c33;color:white;border:2px solid white;border-radius:7px;height:24px;min-width:24px;font:bold 12px sans-serif;padding:0 3px"));
             }
             if incomplete {

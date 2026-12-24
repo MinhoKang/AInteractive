@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AInteractive</title>
@@ -18,13 +18,46 @@
       <circle cx="25" cy="25" r="9"/>
       <path d="M41 16H68Q84 16 84 32V66Q84 73 81 76L65 60 76 55Q79 53 75 52L45 42Q40 40 42 45L52 75Q53 79 55 76L60 65 76 81Q73 84 66 84H32Q16 84 16 68V41H25A16 16 0 0 0 41 25Z"/>
     </svg>
-    <section id="api"><h1>AInteractive 서버를 시작할 수 없습니다</h1>
-      <p>Herdr Core와 ai-server 설치 상태, 4310·4311 포트를 확인하세요. 실행 기록은 Herdr의 rs-app에 있습니다.</p></section>
-    <section id="dev"><h1>NOWZ 개발 서버에 연결할 수 없습니다</h1>
-      <p>Doppler 로그인과 5174 포트를 확인하세요. 실행 기록은 Herdr의 nowz-dev-5174에 있습니다.</p></section>
-    <section id="proxy"><h1>미리보기 프록시에 연결할 수 없습니다</h1>
-      <p>다른 서버가 5173 포트를 사용 중인지 확인하세요. 실행 기록은 Herdr의 nowz-proxy-5173에 있습니다.</p></section>
-    <header><h1>AInteractive</h1><p>로컬 서버와 미리보기를 준비하고 있습니다…</p></header>
-    <footer><button onclick="location.replace('/?retry=' + Date.now())">다시 시도</button><a href="http://localhost:4310/">프로젝트 목록 열기</a></footer>
+    <section id="api"><h1>Could not start AInteractive</h1>
+      <p>Check Herdr Core, ai-server and ports 4310 and 4311. See the rs-app session in Herdr for logs.</p></section>
+    <section id="dev"><h1>Could not connect to the NOWZ dev server</h1>
+      <p>Check your Doppler login and port 5174. See nowz-dev-5174 in Herdr for logs.</p></section>
+    <section id="proxy"><h1>Could not connect to the preview proxy</h1>
+      <p>Check whether another server is using port 5173. See nowz-proxy-5173 in Herdr for logs.</p></section>
+    <header><h1>AInteractive</h1><p>Starting the local server and preview…</p></header>
+    <footer><button onclick="location.replace('/?retry=' + Date.now())">Retry</button><a href="http://localhost:4310/">Open projects</a></footer>
   </main>
+  <script>
+    function setLanguage(lang) {
+      const messages = {
+        ko: [
+          "AInteractive 서버를 시작할 수 없습니다", "Herdr Core와 ai-server 설치 상태, 4310·4311 포트를 확인하세요. 실행 기록은 Herdr의 rs-app에 있습니다.",
+          "NOWZ 개발 서버에 연결할 수 없습니다", "Doppler 로그인과 5174 포트를 확인하세요. 실행 기록은 Herdr의 nowz-dev-5174에 있습니다.",
+          "미리보기 프록시에 연결할 수 없습니다", "다른 서버가 5173 포트를 사용 중인지 확인하세요. 실행 기록은 Herdr의 nowz-proxy-5173에 있습니다.",
+          "로컬 서버와 미리보기를 준비하고 있습니다…", "다시 시도", "프로젝트 목록 열기"
+        ],
+        ja: [
+          "AInteractive を起動できません", "Herdr Core、ai-server、ポート4310・4311を確認してください。ログは Herdr の rs-app にあります。",
+          "NOWZ 開発サーバーに接続できません", "Doppler のログインとポート5174を確認してください。ログは Herdr の nowz-dev-5174 にあります。",
+          "プレビュープロキシに接続できません", "ポート5173が使用中か確認してください。ログは Herdr の nowz-proxy-5173 にあります。",
+          "ローカルサーバーとプレビューを準備中…", "再試行", "プロジェクト一覧を開く"
+        ],
+        "zh-CN": [
+          "无法启动 AInteractive", "请检查 Herdr Core、ai-server 和端口 4310、4311。在 Herdr 的 rs-app 中查看日志。",
+          "无法连接 NOWZ 开发服务器", "请检查 Doppler 登录状态和端口 5174。在 Herdr 的 nowz-dev-5174 中查看日志。",
+          "无法连接预览代理", "请检查端口 5173 是否被占用。在 Herdr 的 nowz-proxy-5173 中查看日志。",
+          "正在启动本地服务器和预览…", "重试", "打开项目列表"
+        ],
+        es: [
+          "No se pudo iniciar AInteractive", "Comprueba Herdr Core, ai-server y los puertos 4310 y 4311. Consulta los registros de rs-app en Herdr.",
+          "No se pudo conectar al servidor de NOWZ", "Revisa la sesión de Doppler y el puerto 5174. Consulta nowz-dev-5174 en Herdr.",
+          "No se pudo conectar al proxy de vista previa", "Comprueba si el puerto 5173 está ocupado. Consulta nowz-proxy-5173 en Herdr.",
+          "Iniciando el servidor local y la vista previa…", "Reintentar", "Abrir proyectos"
+        ]
+      };
+      document.documentElement.lang = lang;
+      document.querySelectorAll("section h1, section p, header p, footer button, footer a")
+        .forEach((node, i) => node.textContent = messages[lang][i]);
+    }
+  </script>
 </html>

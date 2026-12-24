@@ -372,6 +372,7 @@ async function smoke() {
     }
     return allowed.has(url.origin) ? route.continue() : route.abort();
   });
+  if (captureSettings) await page.addInitScript(() => localStorage.setItem("ainteractive.language", "ko"));
   if (captureSettings) {
     const { name, root, origin } = projects[0];
     captureProject = { id: randomUUID(), name, root, origin, threadId: randomUUID(), threadName: name + " 검토" };
@@ -394,6 +395,29 @@ async function smoke() {
     agentCatalogCalls = 0;
   }
   await page.goto(web);
+  if (!captureSettings) {
+    await expect(page.locator("h1")).toHaveText("Projects");
+    await button(page, "Settings").click();
+    const language = page.locator("#scheduler .language .dropdown");
+    await expect(language).toHaveText("English");
+    for (const [name, code, heading] of [
+      ["日本語", "ja", "プロジェクト"],
+      ["简体中文", "zh-CN", "项目"],
+      ["Español", "es", "Proyectos"],
+      ["English", "en", "Projects"],
+      ["한국어", "ko", "프로젝트"],
+    ]) {
+      await language.click();
+      await page.getByRole("option", { name, exact: true }).click();
+      await expect(page.locator("html")).toHaveAttribute("lang", code);
+      await expect(page.locator("h1")).toHaveText(heading);
+      await expect(language).toHaveText(name);
+    }
+    agentCatalogCalls = 0;
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("lang", "ko");
+    await page.waitForFunction(() => document.querySelector("#agent-status")?.textContent.includes("잔여"));
+  }
   const section = (name) => button(page.locator("#settings nav"), name).click();
   const openRegistration = () => button(page, "프로젝트 등록").click();
   await openRegistration();
@@ -738,6 +762,12 @@ async function smoke() {
       await openSettings.click();
       await expect(settings.getByLabel("프로젝트 이름")).toHaveValue(p.name);
       await section("전체 설정");
+      await pick(field("language"), "es");
+      await expect(page.locator("#settings-title")).toHaveText("Ajustes del proyecto");
+      await expect(page.locator("#compose textarea")).toHaveValue(p.body);
+      await expect(page.locator("#compose textarea")).toHaveAttribute("aria-label", "Descripción de la tarea");
+      await expect(page.locator(".tools [data-action=select]")).toHaveText("Añadir tarea");
+      await pick(field("language"), "ko");
       await pick(field("globalMaxWorkers"), "7");
       waitingProject = p.id;
       await section("리드");

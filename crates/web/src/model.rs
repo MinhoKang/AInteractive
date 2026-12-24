@@ -1,3 +1,4 @@
+use crate::i18n::{self, t};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -77,9 +78,9 @@ impl Execution {
             return None;
         }
         let mode = match self.mode.as_str() {
-            "priority" => "우선순위",
-            "usage" => "잔여량 우선",
-            _ => "고정",
+            "priority" => t("우선순위"),
+            "usage" => t("잔여량 우선"),
+            _ => t("고정"),
         };
         let agents: Vec<&str> = self
             .workers
@@ -87,7 +88,7 @@ impl Execution {
             .map(|w| agent_display(&w.agent))
             .collect();
         let mut label = if self.orchestrator.agent == "gemini" {
-            format!("오케스트레이터 Gemini · {mode}")
+            i18n::format("오케스트레이터 Gemini · {}", &[&mode])
         } else {
             mode.to_owned()
         };
@@ -95,11 +96,13 @@ impl Execution {
             label.push_str(&format!(" · {}", agents.join(" / ")));
         }
         if !self.lead.is_codex_default() || self.max_leads != 1 || self.max_workers_per_lead != 1 {
-            label.push_str(&format!(
+            label.push_str(&i18n::format(
                 " · 리드 {} 최대 {} · 리드당 워커 최대 {}",
-                agent_display(&self.lead.agent),
-                self.max_leads,
-                self.max_workers_per_lead
+                &[
+                    &agent_display(&self.lead.agent),
+                    &self.max_leads,
+                    &self.max_workers_per_lead,
+                ],
             ));
         }
         Some(label)
@@ -291,12 +294,19 @@ impl ElementTarget {
             .into_iter()
             .map(String::as_str)
             .find(|s| !s.trim().is_empty())
-            .unwrap_or("요소");
-        [self.context.as_str(), name]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" › ")
+            .unwrap_or(t("요소"));
+        [
+            if self.context == "대화상자" {
+                t("대화상자")
+            } else {
+                self.context.as_str()
+            },
+            name,
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" › ")
     }
 }
 
@@ -347,7 +357,7 @@ impl Target {
         if self.additional.is_empty() {
             self.first.title()
         } else {
-            format!("요소 {}개 · {}", self.count(), self.first.title())
+            i18n::format("요소 {}개 · {}", &[&self.count(), &self.first.title()])
         }
     }
 }
@@ -374,59 +384,59 @@ impl Status {
             .filter(|event| event.status == self)
             .map_or("", |event| event.message.as_str());
         Some(match self {
-            Self::Dispatched => "연결된 대화에서 작업 시작 회신을 기다리고 있습니다.",
+            Self::Dispatched => t("연결된 대화에서 작업 시작 회신을 기다리고 있습니다."),
             Self::Uncertain if reason.contains("90초") => {
-                "90초 동안 시작 회신이 없습니다. 연결된 대화에서 접수 여부를 확인하세요."
+                t("90초 동안 시작 회신이 없습니다. 연결된 대화에서 접수 여부를 확인하세요.")
             }
             Self::Uncertain if reason.contains("전달 명령") => {
-                "전달 명령에 실패했습니다. 연결된 대화에서 접수 여부를 확인하세요."
+                t("전달 명령에 실패했습니다. 연결된 대화에서 접수 여부를 확인하세요.")
             }
             Self::Uncertain if reason.contains("Codex 대화 자동 재개에 실패했습니다.") => {
-                "Codex 대화 자동 재개에 실패했습니다. 기존 대화에서 접수 여부를 확인하세요."
+                t("Codex 대화 자동 재개에 실패했습니다. 기존 대화에서 접수 여부를 확인하세요.")
             }
             Self::Uncertain => {
-                "연결된 대화에서 접수 여부를 확인하세요. 자동으로 다시 보내지 않습니다."
+                t("연결된 대화에서 접수 여부를 확인하세요. 자동으로 다시 보내지 않습니다.")
             }
             Self::Failed if reason.contains("전달을 취소") => {
-                "미접수를 확인해 전달을 취소했습니다."
+                t("미접수를 확인해 전달을 취소했습니다.")
             }
             Self::Failed if reason.contains("연결 대화가 변경") => {
-                "연결 대화가 변경되어 전달하지 못했습니다. 새 작업을 추가하세요."
+                t("연결 대화가 변경되어 전달하지 못했습니다. 새 작업을 추가하세요.")
             }
             Self::Failed if reason.contains("저장소 경로") => {
-                "저장소 경로를 확인할 수 없습니다."
+                t("저장소 경로를 확인할 수 없습니다.")
             }
             Self::Failed if reason.contains("워커 요청 파일") => {
-                "워커 요청 파일을 저장하지 못했습니다."
+                t("워커 요청 파일을 저장하지 못했습니다.")
             }
             Self::Failed if reason.contains("데몬 버전") => {
-                "Codex 데몬 버전을 확인하세요. 정식 0.x.y 버전 중 0.179.0 이상이 필요합니다."
+                t("Codex 데몬 버전을 확인하세요. 정식 0.x.y 버전 중 0.179.0 이상이 필요합니다.")
             }
             Self::Failed if reason.contains("격리 확인 실패") => {
-                "워커의 읽기 전용 격리 조건을 확인하지 못했습니다."
+                t("워커의 읽기 전용 격리 조건을 확인하지 못했습니다.")
             }
             Self::Failed if reason.contains("데몬 연결 실패") => {
-                "워커가 로컬 Codex 데몬에 연결하지 못했습니다."
+                t("워커가 로컬 Codex 데몬에 연결하지 못했습니다.")
             }
             Self::Failed if reason.contains("데몬 작업") => {
-                "데몬 작업에 실패했습니다. 연결과 격리 조건, 원본 및 제안 형식을 확인하세요."
+                t("데몬 작업에 실패했습니다. 연결과 격리 조건, 원본 및 제안 형식을 확인하세요.")
             }
-            Self::Failed => "작업에 실패했습니다. 작업 기록에서 사유를 확인하세요.",
+            Self::Failed => t("작업에 실패했습니다. 작업 기록에서 사유를 확인하세요."),
             _ => return None,
         })
     }
 
     pub fn badge(self) -> (&'static str, &'static str) {
         match self {
-            Self::Queued => ("queued", "전달 대기"),
-            Self::Dispatched => ("dispatched", "접수 대기"),
-            Self::InProgress => ("in_progress", "작업 중"),
-            Self::NeedsInput => ("needs_input", "답변 필요"),
-            Self::Verifying => ("verifying", "검증 중"),
-            Self::Failed => ("failed", "실패"),
-            Self::Uncertain => ("uncertain", "전달 불명"),
-            Self::ReviewRequired => ("review_required", "검토 필요"),
-            Self::Resolved => ("resolved", "완료"),
+            Self::Queued => ("queued", t("전달 대기")),
+            Self::Dispatched => ("dispatched", t("접수 대기")),
+            Self::InProgress => ("in_progress", t("작업 중")),
+            Self::NeedsInput => ("needs_input", t("답변 필요")),
+            Self::Verifying => ("verifying", t("검증 중")),
+            Self::Failed => ("failed", t("실패")),
+            Self::Uncertain => ("uncertain", t("전달 불명")),
+            Self::ReviewRequired => ("review_required", t("검토 필요")),
+            Self::Resolved => ("resolved", t("완료")),
         }
     }
 }
@@ -572,16 +582,16 @@ mod tests {
             {"id":"5","status":"uncertain","at":5,"message":"Codex 대화 자동 재개에 실패했습니다. 기존 대화에서 접수 여부를 확인하세요."}
         ])).unwrap();
         let note = |status: Status, n| status.card_note(&events[..n]).unwrap();
-        assert!(note(Status::Dispatched, 0).contains("시작 회신"));
-        assert!(note(Status::Uncertain, 1).contains("90초"));
-        assert!(note(Status::Uncertain, 2).contains("전달 명령"));
-        assert!(!note(Status::Uncertain, 3).contains("전달 명령"));
+        assert!(note(Status::Dispatched, 0).contains("acknowledge"));
+        assert!(note(Status::Uncertain, 1).contains("90 seconds"));
+        assert!(note(Status::Uncertain, 2).contains("Delivery failed"));
+        assert!(!note(Status::Uncertain, 3).contains("Delivery failed"));
         assert!(note(Status::Failed, 3).contains("0.179.0"));
         assert!(!note(Status::Failed, 3).contains("fixture"));
-        assert!(note(Status::Failed, 4).contains("격리"));
+        assert!(note(Status::Failed, 4).contains("isolation"));
         assert_eq!(
             note(Status::Uncertain, 5),
-            "Codex 대화 자동 재개에 실패했습니다. 기존 대화에서 접수 여부를 확인하세요."
+            "Could not resume Codex. Check the original conversation for receipt."
         );
         assert!(Status::InProgress.card_note(&events).is_none());
     }
@@ -779,7 +789,7 @@ mod tests {
         assert!(!exec.is_default());
         assert_eq!(
             exec.summary_label().as_deref(),
-            Some("잔여량 우선 · Codex / Gemini")
+            Some("Most quota left · Codex / Gemini")
         );
 
         let agents: AgentsResponse = serde_json::from_value(json!({

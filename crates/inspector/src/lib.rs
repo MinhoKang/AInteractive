@@ -89,6 +89,8 @@ struct Inspector {
     path: String,
     missing: Option<Vec<String>>,
     overlay: Overlay,
+    task_label: String,
+    limit_label: String,
     controller: AbortController,
     observer: MutationObserver,
     resize: ResizeObserver,
@@ -220,6 +222,12 @@ impl Inspector {
                 };
                 let draft = field(&data, "draftId").as_string();
                 self.committed.take_if(|c| !c.bind(&pins, draft));
+                if let Some(label) = field(&data, "taskLabel").as_string() {
+                    self.task_label = label;
+                }
+                if let Some(label) = field(&data, "limitLabel").as_string() {
+                    self.limit_label = label;
+                }
                 self.pins = pins;
             }
             "focus" => {
@@ -514,6 +522,8 @@ pub fn install(parent_origin: String, static_segments: JsValue) -> Result<JsValu
         path: String::new(),
         missing: None,
         overlay,
+        task_label: "Task".into(),
+        limit_label: "Select up to 20 elements".into(),
         controller,
         observer,
         resize,

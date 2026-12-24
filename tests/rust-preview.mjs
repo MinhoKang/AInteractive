@@ -156,7 +156,7 @@ try {
   await verifyPreview(page, web + "/projects/" + fixed, fixedOrigin, 19);
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.locator("#preview").click();
-  await expect(page.locator("#preview-status")).toContainText("새 Chrome 창", {
+  await expect(page.locator("#preview-status")).toContainText("new Chrome window", {
     timeout: 30000,
   });
 } finally {
@@ -175,7 +175,7 @@ async function verifyPreview(page, url, origin, size) {
   const sockets = [];
   page.on("websocket", (ws) => sockets.push(ws.url().split("?")[0]));
   await page.goto(url, { waitUntil: "domcontentloaded" });
-  await expect(page.locator("#address [role=status]")).toHaveText("연결됨", {
+  await expect(page.locator("#address [role=status]")).toHaveText("Connected", {
     timeout: 30000,
   });
   const button = page
@@ -199,7 +199,7 @@ async function verifyPreview(page, url, origin, size) {
   await expect(page.locator("#compose textarea")).toBeVisible();
   assert.equal(await page.locator("#compose strong").innerText(), "button");
   await page.locator("#compose textarea").fill("미리보기 초안");
-  await page.getByRole("button", { name: "프로젝트 설정" }).click();
+  await page.getByRole("button", { name: "Project settings" }).click();
   await expect(page.locator('#settings select[name="leadAgent"]')).toHaveValue("codex");
   await page.keyboard.press("Escape");
   await expect(page.locator("#settings")).toBeHidden();
@@ -208,10 +208,10 @@ async function verifyPreview(page, url, origin, size) {
   await page.locator("#compose [data-action=cancel]").click();
   return button;
 }
-await page.getByRole("combobox", {name:"프로젝트 전환"}).click();
+await page.getByRole("combobox", {name:"Switch project"}).click();
 await page.getByRole("option", {name:"IPv4", exact:true}).click();
 await expect(page.locator("iframe")).toHaveAttribute("src", otherOrigin + "/");
-await expect(page.locator("#address [role=status]")).toHaveText("연결됨", {
+await expect(page.locator("#address [role=status]")).toHaveText("Connected", {
   timeout: 20000,
 });
 assert.equal(await button.evaluate(() => location.origin), otherOrigin);

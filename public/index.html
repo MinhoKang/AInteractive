@@ -1,34 +1,34 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>AInteractive · 작업 공간</title>
+    <title>AInteractive · Workspace</title>
     <link rel="stylesheet" href="/style.css">
   </head>
   <body>
     <div class="app" id="root">
       <header class="row">
-        <a href="/" class="brand row" aria-label="AInteractive 프로젝트 홈">
+        <a href="/" class="brand row" aria-label="AInteractive project home">
           <svg viewBox="12 12 76 76" fill="currentColor" aria-hidden="true">
             <circle cx="25" cy="25" r="9"/>
             <path d="M41 16H68Q84 16 84 32V66Q84 73 81 76L65 60 76 55Q79 53 75 52L45 42Q40 40 42 45L52 75Q53 79 55 76L60 65 76 81Q73 84 66 84H32Q16 84 16 68V41H25A16 16 0 0 0 41 25Z"/>
           </svg>
           <span>AInteractive</span>
         </a>
-        <select hidden aria-label="프로젝트 전환"></select>
+        <select hidden aria-label="Switch project"></select>
         <div id="worktools"></div>
         <div class="row ml-auto health" aria-live="polite">
-          <span id="codex">Codex <small>확인 중</small></span>
-          <span id="herdr">Herdr <small>확인 중</small></span>
-          <button data-action="app-settings" title="설정" aria-label="설정"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></button>
+          <span id="codex">Codex <small>Checking…</small></span>
+          <span id="herdr">Herdr <small>Checking…</small></span>
+          <button data-action="app-settings" title="Settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></button>
         </div>
       </header>
       <div id="editor"></div>
       <div hidden class="error row" role="alert">
-        <span></span><button data-action="refresh">다시 연결</button>
+        <span></span><button data-action="refresh">Reconnect</button>
       </div>
-      <div id="page"><p class="m-auto">프로젝트를 불러오는 중…</p></div>
+      <div id="page"><p class="m-auto">Loading projects…</p></div>
     </div>
     <script type="module">
       import init from '/pkg/web.js';

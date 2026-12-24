@@ -24,6 +24,14 @@ fn main() {
                         return;
                     }
                     std::thread::spawn(move || {
+                        let boot = "http://localhost:4310/__ainteractive_boot".parse().unwrap();
+                        if let Ok(cookies) = window.cookies_for_url(boot)
+                            && let Some(pref) =
+                                cookies.iter().find(|c| c.name() == "ainteractive.language")
+                            && matches!(pref.value(), "ko" | "ja" | "zh-CN" | "es")
+                        {
+                            let _ = window.eval(format!("setLanguage('{}')", pref.value()));
+                        }
                         let url = startup::workspace().unwrap_or_else(|stage| {
                             local.set_fragment(Some(stage));
                             local

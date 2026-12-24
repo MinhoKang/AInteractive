@@ -1,3 +1,4 @@
+use crate::i18n::{self, t};
 use crate::{
     api,
     dom::*,
@@ -49,11 +50,11 @@ impl Workspace {
             self.busy || (!replacing && Self::textarea().value().trim().is_empty()),
         );
         q(".compose .primary span").set_text_content(Some(if self.busy {
-            "저장 중…"
+            t("저장 중…")
         } else if replacing {
-            "대상 변경"
+            t("대상 변경")
         } else {
-            "추가"
+            t("추가")
         }));
     }
 
@@ -96,7 +97,7 @@ impl Workspace {
                 if a.terminal_id.is_none() =>
             {
                 let Some(event) = a.events.last() else { return };
-                if !window().confirm_with_message("연결된 대화에서 이 작업이 접수되지 않은 것을 확인했나요?\n전달을 취소하면 이번 요청은 더 이상 접수할 수 없습니다. 다시 보내려면 취소 후 재시도를 눌러 주세요.").unwrap_or(false) {return;}
+                if !window().confirm_with_message(t("연결된 대화에서 이 작업이 접수되지 않은 것을 확인했나요?\n전달을 취소하면 이번 요청은 더 이상 접수할 수 없습니다. 다시 보내려면 취소 후 재시도를 눌러 주세요.")).unwrap_or(false) {return;}
                 Some(json!({"confirmed":true,"lastEventId":event.id}))
             }
             _ => return,
@@ -186,25 +187,25 @@ impl Workspace {
         let progress = &selection.progress;
         q("[data-action=finish-selection]").set_text_content(Some(selection.finish_label()));
         q(".notice strong").set_text_content(Some(if selection.attach.is_some() {
-            "작업 대상 재선택"
+            t("작업 대상 재선택")
         } else {
-            "작업 대상 선택"
+            t("작업 대상 선택")
         }));
         let state = if progress.preview {
-            "드래그 중"
+            t("드래그 중")
         } else {
-            "선택"
+            t("선택")
         };
-        q(".notice span").set_text_content(Some(&format!(
-            "{} / {MAX_TARGETS}개 {state}",
-            progress.count
+        q(".notice span").set_text_content(Some(&i18n::format(
+            "{} / {}개 {}",
+            &[&progress.count, &MAX_TARGETS, &state],
         )));
         alert(
             ".selection-error",
             if progress.overflow {
-                "최대 20개까지 선택할 수 있어요. 범위를 줄여 주세요."
+                t("최대 20개까지 선택할 수 있어요. 범위를 줄여 주세요.")
             } else if progress.invalid || (progress.preview && progress.count == 0) {
-                "범위 안에 선택할 요소가 없습니다."
+                t("범위 안에 선택할 요소가 없습니다.")
             } else {
                 ""
             },
@@ -258,7 +259,7 @@ impl Workspace {
             let title = if target_count == 1 {
                 d.target.title()
             } else {
-                format!("선택한 요소 {target_count}개")
+                i18n::format("선택한 요소 {}개", &[&target_count])
             };
             q(".compose strong").set_text_content(Some(&title));
             hide(".compose .targets", target_count == 1);
@@ -273,7 +274,7 @@ impl Workspace {
             disable(".compose [title]", self.busy);
             Self::textarea().set_disabled(self.busy);
             q(".compose small").set_text_content(Some(if d.replacing {
-                "대상만 변경합니다"
+                t("대상만 변경합니다")
             } else {
                 "⌘ / Ctrl + Enter"
             }));
@@ -318,7 +319,7 @@ impl Workspace {
                 add(&summary, "small", &format!("mb-3 {class}"), note);
             }
             if lost {
-                add(&summary, "b", "lost", "대상 확인 필요");
+                add(&summary, "b", "lost", t("대상 확인 필요"));
             }
             if open {
                 self.detail(&card, a, lost);
@@ -346,15 +347,15 @@ impl Workspace {
             "h3",
             "",
             if self.loading {
-                "불러오는 중…"
+                t("불러오는 중…")
             } else if !self.error.is_empty() {
-                "작업을 불러올 수 없습니다"
+                t("작업을 불러올 수 없습니다")
             } else if self.filter == "resolved" {
-                "완료한 작업이 없습니다"
+                t("완료한 작업이 없습니다")
             } else if !self.items.is_empty() {
-                "미완료 작업이 없습니다"
+                t("미완료 작업이 없습니다")
             } else {
-                "아직 작업이 없습니다"
+                t("아직 작업이 없습니다")
             },
         );
         if !self.loading
@@ -363,10 +364,11 @@ impl Workspace {
             && self.selection.is_none()
             && self.draft.is_none()
         {
-            let p = add(&el, "p", "", "화면에서 바꾸고 싶은 부분을");
+            let p = add(&el, "p", "", t("화면에서 바꾸고 싶은 부분을"));
             add(&p, "br", "", "");
-            p.append_with_str_1("직접 선택해 주세요.").unwrap();
-            button(&el, "select", "crosshair", "요소 선택", !self.ready).set_class_name("primary");
+            p.append_with_str_1(t("직접 선택해 주세요.")).unwrap();
+            button(&el, "select", "crosshair", t("요소 선택"), !self.ready)
+                .set_class_name("primary");
         }
     }
 
@@ -388,12 +390,12 @@ impl Workspace {
                 "strong",
                 "",
                 if review {
-                    "수정 결과"
+                    t("수정 결과")
                 } else {
-                    "최근 진행 상황"
+                    t("최근 진행 상황")
                 },
             );
-            add(&summary, "p", "", &event.message);
+            add(&summary, "p", "", t(&event.message));
         }
         let v = &a.target.first.viewport;
         let meta = add(&el, "details", "metadata", "");
@@ -402,18 +404,15 @@ impl Workspace {
             &meta,
             "summary",
             "",
-            &format!("대상 · {}", a.target.title()),
+            &i18n::format("대상 · {}", &[&a.target.title()]),
         );
         add(
             &meta,
             "small",
             "",
-            &format!(
+            &i18n::format(
                 "{} · {} × {} · 요소 {}개",
-                a.target.first.path,
-                v.width,
-                v.height,
-                a.target.count()
+                &[&a.target.first.path, &v.width, &v.height, &a.target.count()],
             ),
         );
         if a.target.count() > 1 {
@@ -424,42 +423,41 @@ impl Workspace {
                 &el,
                 "p",
                 "",
-                "해당 화면이나 모달을 열어 주세요. 요소가 바뀌었다면 다시 선택하세요.",
+                t("해당 화면이나 모달을 열어 주세요. 요소가 바뀌었다면 다시 선택하세요."),
             );
         }
         let row = add(&el, "div", "row flex-wrap target-actions", "");
         let blocked = !self.ready || self.selection.is_some() || self.draft.is_some();
-        button(&row, "focus", "crosshair", "대상 보기", blocked);
-        button(&row, "attach", "scan", "재선택", blocked || self.busy);
+        button(&row, "focus", "crosshair", t("대상 보기"), blocked);
+        button(&row, "attach", "scan", t("재선택"), blocked || self.busy);
         if a.status == Status::NeedsInput {
-            add(&el, "p", "", "연결된 대화에서 질문에 답해 주세요.");
+            add(&el, "p", "", t("연결된 대화에서 질문에 답해 주세요."));
         }
         if matches!(a.status, Status::Dispatched | Status::Uncertain) && a.terminal_id.is_none() {
             add(
                 &el,
                 "p",
                 "",
-                "연결된 대화에서 이 작업이 접수되지 않았는지 확인한 뒤에만 전달을 취소하세요.",
+                t("연결된 대화에서 이 작업이 접수되지 않았는지 확인한 뒤에만 전달을 취소하세요."),
             );
             button(
                 &el,
                 "cancel-delivery",
                 "",
-                "미접수 확인 후 전달 취소",
+                t("미접수 확인 후 전달 취소"),
                 self.busy || a.events.is_empty(),
             );
         }
         let foot = add(&el, "div", "row flex-wrap task-footer", "");
         add(&foot, "small", "grow", &date(a.created_at));
         match a.status {
-            Status::ReviewRequired => {
-                button(&foot, "resolve", "check", "작업 완료", self.busy).set_class_name("outlined")
-            }
+            Status::ReviewRequired => button(&foot, "resolve", "check", t("작업 완료"), self.busy)
+                .set_class_name("outlined"),
             Status::Resolved => {
-                button(&foot, "reopen", "rotate-ccw", "작업 재개", self.busy);
+                button(&foot, "reopen", "rotate-ccw", t("작업 재개"), self.busy);
             }
             Status::Failed => {
-                button(&foot, "retry", "rotate-ccw", "재시도", self.busy);
+                button(&foot, "retry", "rotate-ccw", t("재시도"), self.busy);
             }
             _ => {}
         }
@@ -480,32 +478,32 @@ impl Workspace {
         source.set_text_content(None);
         let Some(a) = selected else {
             for box_el in [el, checks] {
-                box_el.set_text_content(Some("목록에서 작업을 선택하세요."));
+                box_el.set_text_content(Some(t("목록에서 작업을 선택하세요.")));
             }
             return;
         };
         attr(&el, "data-id", &a.id);
         source.set_text_content(Some(a.title.as_deref().unwrap_or(&a.target.title())));
         if let Some(worker) = a.worker.as_ref().filter(|w| w.has_content()) {
-            add(&el, "h4", "", "실행 워커");
+            add(&el, "h4", "", t("실행 워커"));
             if let Some(worker_label) = worker.label() {
                 let row = add(&el, "div", "row flex-wrap mb-1", "");
                 add(&row, "span", "badge", &worker_label);
                 if !worker.reason.is_empty() {
-                    add(&row, "small", "", &worker.reason);
+                    add(&row, "small", "", &worker_reason(&worker.reason));
                 }
             } else if !worker.reason.is_empty() {
-                add(&el, "small", "mb-1", &worker.reason);
+                add(&el, "small", "mb-1", &worker_reason(&worker.reason));
             }
             if !worker.summary.is_empty() {
                 add(&el, "p", "mb-1", &worker.summary);
             }
             if !worker.checks.is_empty() {
-                add(&checks, "h4", "", "워커 검증");
+                add(&checks, "h4", "", t("워커 검증"));
                 render_checks(&checks, &worker.checks);
             }
         }
-        add(&el, "h4", "", "진행 기록");
+        add(&el, "h4", "", t("진행 기록"));
         for e in &a.events {
             let event = add(&el, "div", "event", "");
             add(
@@ -514,15 +512,20 @@ impl Workspace {
                 "",
                 &format!("{} · {}", e.status.badge().1, date(e.at)),
             );
-            event.append_with_str_1(&e.message).unwrap();
+            event.append_with_str_1(t(&e.message)).unwrap();
         }
-        add(&el, "h4", "", &format!("변경 파일 · {}", a.files.len()));
+        add(
+            &el,
+            "h4",
+            "",
+            &i18n::format("변경 파일 · {}", &[&a.files.len()]),
+        );
         for file in &a.files {
             add(&el, "code", "", file);
         }
-        add(&checks, "h4", "", "검증 결과");
+        add(&checks, "h4", "", t("검증 결과"));
         if a.checks.is_empty() {
-            add(&checks, "small", "", "보고된 검증 결과가 없습니다.");
+            add(&checks, "small", "", t("보고된 검증 결과가 없습니다."));
         }
         render_checks(&checks, &a.checks);
         let mut counts = [0; 3];
@@ -535,9 +538,9 @@ impl Workspace {
         }
         let text = counts
             .iter()
-            .zip(["통과", "미실행", "실패"])
+            .zip([t("통과"), t("미실행"), t("실패")])
             .filter(|(n, _)| **n > 0)
-            .map(|(n, name)| format!("{n}건 {name}"))
+            .map(|(n, name)| i18n::format("{}건 {}", &[&n, &name]))
             .collect::<Vec<_>>()
             .join(" · ");
         label.set_text_content(Some(&text));
@@ -552,13 +555,42 @@ impl Workspace {
         checks.set_scroll_top(checks_scroll);
     }
 }
+fn worker_reason(reason: &str) -> String {
+    if i18n::locale() == "ko" || reason == "고정 실행: Codex 기본 설정" {
+        return t(reason).to_owned();
+    }
+    for prefix in [
+        "고정 실행: ",
+        "우선순위 선택: ",
+        "우선순위 대체 선택: ",
+        "잔여량 우선 선택: ",
+        "잔여량 확인 불가로 우선순위 기본 선택: ",
+    ] {
+        if let Some(rest) = reason.strip_prefix(prefix) {
+            let mut text = rest
+                .replace("앞선 워커 제외, ", t("앞선 워커 제외, "))
+                .replace("잔여량 확인 불가", t("잔여량 확인 불가"));
+            if let Some((_, quota)) = text.split_once("잔여 ")
+                && let Some(number) = quota.strip_suffix("%)").and_then(|n| n.parse::<u8>().ok())
+            {
+                text = text.replace(
+                    &format!("잔여 {number}%"),
+                    &i18n::format("잔여 {}%", &[&number]),
+                );
+            }
+            return format!("{}{text}", t(prefix));
+        }
+    }
+    reason.to_owned()
+}
+
 fn render_checks(el: &Element, checks: &[crate::model::Check]) {
     for check in checks {
         let row = add(el, "div", "row mb-1", "");
         let (class, text) = match check.status {
-            Outcome::Passed => ("badge passed", "통과"),
-            Outcome::Skipped => ("badge skipped", "미실행"),
-            Outcome::Failed => ("badge failed", "실패"),
+            Outcome::Passed => ("badge passed", t("통과")),
+            Outcome::Skipped => ("badge skipped", t("미실행")),
+            Outcome::Failed => ("badge failed", t("실패")),
         };
         add(&row, "span", class, text);
         row.append_with_str_1(&check.name).unwrap();

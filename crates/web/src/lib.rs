@@ -1,3 +1,6 @@
+mod i18n;
+mod messages;
+use i18n::t;
 mod api;
 mod dashboard;
 mod dom;
@@ -83,7 +86,7 @@ impl App {
         } else {
             &self.project_error
         };
-        q(".error span").set_text_content(Some(error));
+        q(".error span").set_text_content(Some(t(error)));
         hide(".error", error.is_empty());
     }
 
@@ -106,9 +109,9 @@ impl App {
                         ""
                     });
                     let label = match online {
-                        Ok(true) => "연결됨",
-                        Ok(false) => "미연결",
-                        Err(_) => "확인 불가",
+                        Ok(true) => t("연결됨"),
+                        Ok(false) => t("미연결"),
+                        Err(_) => t("확인 불가"),
                     };
                     q(&format!("#{key} small")).set_text_content(Some(label));
                     q(&format!("#scheduler-{key}")).set_text_content(Some(label));
@@ -265,7 +268,11 @@ impl App {
         switcher.set_hidden(project.is_none());
         if let Some(p) = project {
             switcher.set_text_content(None);
-            attr(&add(&switcher, "option", "", "모든 프로젝트"), "value", "");
+            attr(
+                &add(&switcher, "option", "", t("모든 프로젝트")),
+                "value",
+                "",
+            );
             for item in &self.projects {
                 attr(&add(&switcher, "option", "", &item.name), "value", &item.id);
             }
@@ -290,13 +297,14 @@ impl App {
                     self.generation += 1;
                     settings().close();
                     self.home = Dashboard::default();
-                    q("#page").set_inner_html(include_str!("dashboard.html"));
+                    i18n::mount(&q("#page"), include_str!("dashboard.html"));
                     self.ensure_agents();
                 }
                 self.home.list(&self.projects);
             } else {
                 self.generation += 1;
-                q("#page").set_inner_html(
+                i18n::mount(
+                    &q("#page"),
                     r#"<a class="m-auto" href="/">프로젝트를 찾을 수 없습니다. 홈으로 이동</a>"#,
                 );
             }
@@ -484,7 +492,8 @@ fn connect() {
 #[wasm_bindgen(start)]
 pub fn start() {
     let win = window();
-    q("#editor").set_inner_html(include_str!("settings.html"));
+    i18n::init();
+    i18n::mount(&q("#editor"), include_str!("settings.html"));
     with_app(|app| {
         app.home.mount_execution(&app.agents);
         app.mount_scheduler();
@@ -512,7 +521,24 @@ pub fn start() {
         let Some(el) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
             return;
         };
-        if el.closest("#exec-setup").ok().flatten().is_some() {
+        if let Some(field) = el.dyn_ref::<HtmlSelectElement>()
+            && field.name() == "language"
+        {
+            i18n::change(&field.value());
+            with_app(|app| {
+                app.home.render_execution(&app.agents);
+                if let Some(w) = &app.workspace {
+                    w.panel(false);
+                    w.pins();
+                }
+                if app.loaded {
+                    app.route();
+                }
+                app.health();
+                app.error();
+                app.poll_scheduler();
+            });
+        } else if el.closest("#exec-setup").ok().flatten().is_some() {
             with_app(|app| app.home.on_change(&el, &app.agents));
         } else if let Some(field) = el.dyn_ref::<HtmlSelectElement>()
             && field.name() == "settingsProject"
