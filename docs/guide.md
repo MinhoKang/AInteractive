@@ -2,7 +2,7 @@
 
 [← Back to README](../README.md)
 
-[Try the demo](#try-the-demo) · [Connect your project](#connect-your-project) · [From comment to review](#from-comment-to-review) · [Execution settings](#execution-settings) · [Troubleshooting](#troubleshooting) · [Development and verification](#development-and-verification) · [How it works](#how-it-works)
+[Try the demo](#try-the-demo) · [Connect your project](#connect-your-project) · [From task to review](#from-task-to-review) · [Execution settings](#execution-settings) · [Troubleshooting](#troubleshooting) · [Development and verification](#development-and-verification) · [How it works](#how-it-works)
 
 The app and demos use Korean labels, shown here in parentheses.
 
@@ -10,7 +10,7 @@ The app and demos use Korean labels, shown here in parentheses.
 
 Each developer builds AInteractive on their own Mac and connects their AI accounts and local repositories. The desktop app and browser share a local server. By default, it stores project registrations, comments, and job history in `~/.ainteractive`. Each Mac has its own comments and queue.
 
-**Posting a comment can change real files.** The external models you select may receive comments, replies, details about selected elements, relevant UI code, and diffs. Only connect projects you can share with those providers. Workers check the original files and their Git status before writing. You decide when to commit, push, or deploy.
+**Adding a task can change real files.** The external models you select may receive task descriptions, replies, details about selected elements, relevant UI code, and diffs. Only connect projects you can share with those providers. Workers check the original files and their Git status before writing. You decide when to commit, push, or deploy.
 
 [Build and run](../README.md#build-and-run)
 
@@ -50,8 +50,8 @@ Copy the path printed by the first command into **Local repository path (로컬 
 
 1. Open a local thread in the Codex app to receive demo requests. [Register the project](#register-the-project) using the details for **모래 서재**.
 2. Open **모래 서재** in AInteractive and look for **Connected (연결됨)**. In **Browse (탐색)** mode, click **Demo login (데모 로그인)**, then **Forward message (메시지 전달)**.
-3. Switch to **Comment (댓글)** and select **Send (보내기)**. Write “Disable Send when no chat rooms are selected. Enable it when at least one is selected.” Click **Post comment (댓글 등록)**.
-4. When the job finishes, compare the button with zero rooms selected and with one selected. Review the files and check results on the comment, then click **Resolve (해결)**.
+3. Click **Add task (작업 추가)** and select **Send (보내기)**. Write “Disable Send when no chat rooms are selected. Enable it when at least one is selected.” Click **Add (추가)**.
+4. When the job finishes, compare the button with zero rooms selected and with one selected. Review the files and check results under **Activity (작업 기록)** and **Checks (검증 결과)**, then click **Complete task (작업 완료)**.
 
 This demo consumes AI quota and edits files in `fixtures/project-a/src/`. To exercise the workflow without calling a model, run the [automated checks](#automated-checks).
 
@@ -62,7 +62,7 @@ This demo consumes AI quota and edits files in `fixtures/project-a/src/`. To exe
 1. Start your project's dev server as usual. Run `pwd -P` in the project root to get its absolute path.
 2. Open the conversation that should receive requests. For Gemini, find the ID with `agy conversations list`. For Codex, press **⌘ + ⌥ + L** on macOS to [copy the thread link](https://learn.chatgpt.com/docs/app/commands). Keep only the UUID after `codex://threads/`.
 3. On the AInteractive home screen, fill in **Register project (프로젝트 등록)** using the table below. You can leave execution settings at their defaults.
-4. Click **Register project (프로젝트 등록)**. If prompted, enter the one-time approval code from the server and submit again. The code expires after five minutes.
+4. Click **Register and open (등록 후 열기)**. If prompted, enter the one-time approval code from the server and submit again. The code expires after five minutes.
 
 | Field | Value |
 | --- | --- |
@@ -100,29 +100,29 @@ If you register `nowz-new` from the same parent directory as AInteractive at `ht
 
 </details>
 
-## From comment to review
+## From task to review
 
-Use **Browse (탐색)** to navigate to the screen, then switch to **Comment (댓글)**. A single comment can cover up to 20 elements on the same route.
+Navigate to the screen and click **Add task (작업 추가)**. A single task can cover up to 20 elements on the same route.
 
 | Action | Control |
 | --- | --- |
 | Select an element or area | Click or drag |
 | Add or remove elements | Hold ⌘ or Ctrl and click to toggle an element, or drag with the modifier to add an area |
-| Confirm | Click **Finish selection (선택 완료)** or press Enter inside the preview |
+| Confirm | Click **Write task (작업 작성)** or press Enter inside the preview |
 | Cancel | Press Esc |
 
-Click **Post comment (댓글 등록)** to pin the comment to the selection.
+Enter an optional **Task name (작업명)** and the requested changes in **Task details (작업 내용)**. Click **Add (추가)** to pin the task and send it to the connected conversation.
 
 1. The **orchestrator** receives the request in the linked Codex or Gemini thread and delegates it to a lead. Questions and the final report return to that thread.
 2. The **lead** reviews the code and available resources and assigns each worker a separate set of files.
 3. Each **worker** checks the original files and records its changes. The lead reviews the diff and check results and requests revisions if needed.
-4. For **Reply needed (답변 필요)**, answer in the linked thread. For **Review requested (확인 요청)**, open the pin, review the changed files and check results, try the UI, then click **Resolve (해결)**.
+4. For **Reply needed (답변 필요)**, answer in the linked thread. For **Review requested (검토 필요)**, open the pin, review **Activity (작업 기록)** and **Checks (검증 결과)** in the bottom panel, try the UI, then click **Complete task (작업 완료)**.
 
 Workers look under the registered root's `src/` for UI files related to the selection. They read up to 16 files and 64,000 bytes total per pass. They stop writing if a target file has uncommitted changes before the first edit or changes unexpectedly during the job. See [supported files, review, and recovery](daemon.md).
 
 ## Execution settings
 
-Click the pencil next to a project on the home screen, or open **Project settings (프로젝트 설정)** at the top of the comment panel. In the dialog, click **Save settings (설정 저장)** and enter the project approval code. The preview and draft comment stay open.
+Click the settings icon next to a project on the home screen, or open **Project settings (프로젝트 설정)** in the workspace toolbar. In the dialog, click **Save settings (설정 저장)** and enter the project approval code. The preview and task draft stay open.
 
 | Setting | Default | Options |
 | --- | --- | --- |
@@ -132,7 +132,7 @@ Click the pencil next to a project on the home screen, or open **Project setting
 | Project concurrency | 1 lead, 1 worker per lead | 1–8 each |
 | Global concurrency | 2 leads, 3 workers | 1–8 each across all projects on this Mac |
 
-Use **Execution settings → Refresh (실행 설정 → 새로고침)** to check the connection before selecting an orchestrator. If you switch agents, enter the new conversation title and ID. Choose the lead and workers separately.
+Use **Model settings → Refresh (모델 설정 → 새로고침)** to check the connection before selecting an orchestrator. If you switch agents, enter the new conversation title and ID. Choose the lead and workers separately.
 
 Gemini defaults to **Gemini Neon High**. If that model is missing from the orchestrator list, the first model is selected. Gemini model names include the reasoning effort. Choose a worker assignment policy.
 
@@ -140,7 +140,7 @@ Gemini defaults to **Gemini Neon High**. If that model is missing from the orche
 - **Priority (우선순위)** picks the first available worker in the list.
 - **Most quota remaining (잔여량 우선)** compares each candidate's lowest known remaining percentage across its usage limits and picks the highest. Ties favor the earliest reset. If all quotas are unknown, list order wins.
 
-On the home or project screen, expand **Global concurrency (전체 동시 실행 한도)**, edit the limits, and click **Save global limits (전체 한도 저장)**. Model changes apply to new comments. Concurrency limits take effect at the next job start. Lowering a limit leaves running jobs alone. See [project settings and defaults](registration.md).
+Under **Global settings (전체 설정)**, expand **Global concurrency (전체 동시 실행 한도)**, edit the limits, and click **Save global limits (전체 한도 저장)**. Model changes apply to new tasks. Concurrency limits take effect at the next job start. Lowering a limit leaves running jobs alone. See [project settings and defaults](registration.md).
 
 ### When a job is queued
 
@@ -152,9 +152,9 @@ Before starting a lead or worker, the server checks concurrency, CPU usage, avai
 | --- | --- |
 | The app won't start | Check that `~/.local/bin/hc` and `target/debug/ai-server` exist and that ports 4310 and 4311 are free. |
 | New settings are missing | An older server may still be running after a build. Let active jobs finish, restart with the new binary, then click **Reload app (앱 새로고침)** at the top of the project. |
-| You can't comment on the page | Check the registered host and port against the dev server and review the [connection methods](install.md). |
+| You can't add a task | Check the registered host and port against the dev server and review the [connection methods](install.md). |
 | The project code doesn't change | Check that the server and repository path point to the same project and the target files are committed to Git. |
-| Gemini is disconnected or quota is unknown | Check that `agy models` and `agy usage --json` respond, then click **Execution settings → Refresh (실행 설정 → 새로고침)**. |
+| Gemini is disconnected or quota is unknown | Check that `agy models` and `agy usage --json` respond, then click **Model settings → Refresh (모델 설정 → 새로고침)**. |
 | Delivery unknown (전달 불명) | Check the linked thread first. Cancel and retry only if the request never arrived. See [delivery recovery](../integrations/codex/README.md#보관과-복구). |
 
 ## Development and verification
@@ -170,13 +170,13 @@ pnpm test
 pnpm run qa
 ```
 
-`pnpm run qa` checks [settings and comments in a browser](../tests/rust-e2e.mjs) and runs the [real server, CLI, and worker in a temporary Git repository](../tests/rust-workflow.mjs). It uses test doubles for AI models and Herdr. It also checks [previews](../tests/rust-preview.mjs), [styles](../tests/rust-style.mjs), and [legacy SQLite compatibility](../tests/compat/check_v1.py).
+`pnpm run qa` checks [settings and tasks in a browser](../tests/rust-e2e.mjs) and runs the [real server, CLI, and worker in a temporary Git repository](../tests/rust-workflow.mjs). It uses test doubles for AI models and Herdr. It also checks [previews](../tests/rust-preview.mjs), [styles](../tests/rust-style.mjs), and [legacy SQLite compatibility](../tests/compat/check_v1.py).
 
 ### Local environment
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `AINTERACTIVE_HOME` | `~/.ainteractive` | Projects, comments, and job history |
+| `AINTERACTIVE_HOME` | `~/.ainteractive` | Projects, tasks, and job history |
 | `AINTERACTIVE_WEB_PORT` | `4310` | Browser dashboard |
 | `AINTERACTIVE_PORT` | `4311` | Local API |
 | `AINTERACTIVE_CHROME` | Google Chrome on macOS | Browser executable for the dedicated window |
@@ -192,7 +192,7 @@ This example shows several workers running in parallel. The actual number depend
 ```mermaid
 flowchart TD
     A["👤 User"] --> B["AInteractive<br/>Live development preview"]
-    B --> C["Select elements and comment"]
+    B --> C["Select elements and add a task"]
     C --> D["Page and component context<br/>+ user request"]
 
     D --> E["🧠 Orchestrator<br/>Codex or Gemini"]

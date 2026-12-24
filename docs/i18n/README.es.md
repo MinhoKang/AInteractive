@@ -65,15 +65,15 @@ Para usar el navegador, ejecuta `target/debug/ai-server` y abre el [panel](http:
 1. Inicia el servidor de desarrollo como de costumbre. Ejecuta `pwd -P` en la raíz del proyecto para obtener la ruta absoluta.
 2. Abre el hilo que recibirá las solicitudes. Para Gemini, busca el ID con `agy conversations list`. Para Codex en macOS, pulsa **⌘ + ⌥ + L** para [copiar el enlace del hilo](https://learn.chatgpt.com/docs/app/commands). Conserva solo el UUID que aparece después de `codex://threads/`.
 3. En el inicio, introduce el nombre del proyecto, el origen del servidor de desarrollo (p. ej., `http://localhost:5173`) y la ruta absoluta del directorio que contiene `src/`. Elige Codex o Gemini e introduce el título y el UUID del hilo.
-4. Pulsa **Registrar proyecto (프로젝트 등록)**. Si se solicita aprobación, introduce en cinco minutos el código de la sesión `rs-app` de Herdr o de la terminal del servidor y vuelve a enviar el formulario.
+4. Pulsa **Registrar y abrir (등록 후 열기)**. Si se solicita aprobación, introduce en cinco minutos el código de la sesión `rs-app` de Herdr o de la terminal del servidor y vuelve a enviar el formulario.
 5. Abre el proyecto. Si no ves **Conectado (연결됨)**, pulsa **Conectar en Chrome (Chrome에서 연결)** o configura el [proxy o el complemento de Vite](guide.es.md#activar-la-selección-de-elementos).
 
 ## Del comentario a la revisión
 
-Usa **Navegar (탐색)** para llegar a la pantalla y cambia a **Comentar (댓글)**. Puedes agrupar hasta 20 elementos de la misma ruta en un comentario.
+Usa **Navegar (탐색)** para llegar a la pantalla y cambia a **Añadir tarea (작업 추가)**. Puedes agrupar hasta 20 elementos de la misma ruta en una tarea.
 
-Selecciona un botón y escribe «Desactiva Enviar hasta que elija un destinatario». Pulsa **Publicar comentario (댓글 등록)**.
+Selecciona un botón y escribe «Desactiva Enviar hasta que elija un destinatario». Pulsa **Añadir (추가)**.
 
-Si aparece **Respuesta necesaria (답변 필요)**, responde en el hilo vinculado. Si aparece **Revisión solicitada (확인 요청)**, abre el marcador, revisa los archivos y las comprobaciones, prueba la interfaz y pulsa **Resolver (해결)**.
+Si aparece **Respuesta necesaria (답변 필요)**, responde en el hilo vinculado. Si aparece **Revisión solicitada (검토 필요)**, abre el marcador, revisa los archivos y las comprobaciones, prueba la interfaz y pulsa **Completar tarea (작업 완료)**.
 
 [Registrar el proyecto](guide.es.md#registrar-el-proyecto) · [Ajustes de ejecución](guide.es.md#ajustes-de-ejecución) · [Solución de problemas](guide.es.md#solución-de-problemas) · [Desarrollo y verificación](guide.es.md#desarrollo-y-verificación)

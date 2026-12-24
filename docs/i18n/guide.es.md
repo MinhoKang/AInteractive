@@ -50,8 +50,8 @@ Pega la ruta que imprime el primer comando en **Ruta del repositorio local (로�
 
 1. Abre un hilo local en la aplicación de Codex para recibir solicitudes. Sigue los [pasos de registro](#registrar-el-proyecto) para **모래 서재**.
 2. Abre **모래 서재** en AInteractive y comprueba que aparece **Conectado (연결됨)**. En modo **Navegar (탐색)**, pulsa **Acceso de prueba (데모 로그인)** y luego **Reenviar mensaje (메시지 전달)**.
-3. Cambia a **Comentar (댓글)** y selecciona **Enviar (보내기)**. Escribe «Desactiva Enviar cuando no haya salas de chat seleccionadas y actívalo cuando se seleccione al menos una». Pulsa **Publicar comentario (댓글 등록)**.
-4. Al terminar, compara el botón sin ninguna sala seleccionada y con una seleccionada. Revisa los archivos y las comprobaciones del comentario y pulsa **Resolver (해결)**.
+3. Cambia a **Añadir tarea (작업 추가)** y selecciona **Enviar (보내기)**. Escribe «Desactiva Enviar cuando no haya salas de chat seleccionadas y actívalo cuando se seleccione al menos una». Pulsa **Añadir (추가)**.
+4. Al terminar, compara el botón sin ninguna sala seleccionada y con una seleccionada. Revisa los archivos y las comprobaciones del comentario y pulsa **Completar tarea (작업 완료)**.
 
 El ejemplo consume cuota de IA y modifica archivos en `fixtures/project-a/src/`. Para probar el flujo sin llamar a un modelo, usa las [comprobaciones automáticas](#comprobaciones-automáticas).
 
@@ -62,7 +62,7 @@ El ejemplo consume cuota de IA y modifica archivos en `fixtures/project-a/src/`.
 1. Inicia el servidor de desarrollo como de costumbre. Ejecuta `pwd -P` en la raíz del proyecto para obtener la ruta absoluta.
 2. Abre el hilo que recibirá las solicitudes. Para Gemini, busca el ID con `agy conversations list`. Para Codex en macOS, pulsa **⌘ + ⌥ + L** para [copiar el enlace del hilo](https://learn.chatgpt.com/docs/app/commands). Conserva solo el UUID que aparece después de `codex://threads/`.
 3. En la pantalla de inicio de AInteractive, completa **Registrar proyecto (프로젝트 등록)** según la tabla. Puedes mantener los ajustes de ejecución predeterminados.
-4. Pulsa **Registrar proyecto (프로젝트 등록)**. Si se solicita un código de aprobación, introduce el código de un solo uso que muestra el servidor y vuelve a enviar el formulario. Caduca a los cinco minutos.
+4. Pulsa **Registrar y abrir (등록 후 열기)**. Si se solicita un código de aprobación, introduce el código de un solo uso que muestra el servidor y vuelve a enviar el formulario. Caduca a los cinco minutos.
 
 | Campo | Valor |
 | --- | --- |
@@ -102,27 +102,27 @@ Si `nowz-new` está en el mismo directorio padre que AInteractive y lo registras
 
 ## Del comentario a la revisión
 
-Usa **Navegar (탐색)** para llegar a la pantalla y cambia a **Comentar (댓글)**. Puedes agrupar hasta 20 elementos de la misma ruta en un comentario.
+Usa **Navegar (탐색)** para llegar a la pantalla y cambia a **Añadir tarea (작업 추가)**. Puedes agrupar hasta 20 elementos de la misma ruta en una tarea.
 
 | Acción | Control |
 | --- | --- |
 | Seleccionar un elemento o área | Haz clic o arrastra |
 | Añadir o quitar elementos | Mantén pulsada ⌘ o Ctrl y haz clic para alternar la selección, o arrastra con la tecla pulsada para añadir un área |
-| Confirmar | Pulsa **Finalizar selección (선택 완료)** o Intro dentro de la vista previa |
+| Confirmar | Pulsa **Redactar tarea (작업 작성)** o Intro dentro de la vista previa |
 | Cancelar | Pulsa Esc |
 
-Pulsa **Publicar comentario (댓글 등록)** para colocar un marcador en la selección.
+Pulsa **Añadir (추가)** para colocar un marcador en la selección.
 
 1. El **orquestador** recibe la solicitud en el hilo de Codex o Gemini vinculado y la delega en un responsable. Las preguntas y el informe final llegan al mismo hilo.
 2. El **responsable** revisa el código y los recursos disponibles y reparte los archivos para que los ejecutores no editen el mismo archivo.
 3. Cada **ejecutor** comprueba los archivos originales y registra los cambios. El responsable revisa las diferencias y los resultados de las comprobaciones y pide correcciones si hace falta.
-4. Si aparece **Respuesta necesaria (답변 필요)**, responde en el hilo vinculado. Si aparece **Revisión solicitada (확인 요청)**, abre el marcador, revisa los archivos y las comprobaciones, prueba la interfaz y pulsa **Resolver (해결)**.
+4. Si aparece **Respuesta necesaria (답변 필요)**, responde en el hilo vinculado. Si aparece **Revisión solicitada (검토 필요)**, abre el marcador, revisa los archivos y las comprobaciones, prueba la interfaz y pulsa **Completar tarea (작업 완료)**.
 
 Los ejecutores buscan en `src/` de la raíz registrada los archivos de interfaz relacionados con la selección. Leen hasta 16 archivos y un total de 64.000 bytes por pasada. Interrumpen la escritura si hay cambios sin confirmar en un archivo antes de la primera edición o si el original cambia durante la tarea. Consulta los [archivos compatibles y los pasos de revisión y recuperación](../../docs/daemon.md).
 
 ## Ajustes de ejecución
 
-Pulsa el lápiz junto al proyecto en el inicio o abre **Ajustes del proyecto (프로젝트 설정)** en la parte superior del panel de comentarios. En el cuadro de diálogo, pulsa **Guardar ajustes (설정 저장)** e introduce el código de aprobación del proyecto. La vista previa y el borrador del comentario se conservan.
+Pulsa el icono de ajustes junto al proyecto en el inicio o abre **Ajustes del proyecto (프로젝트 설정)** en la barra de herramientas. En el cuadro de diálogo, pulsa **Guardar ajustes (설정 저장)** e introduce el código de aprobación del proyecto. La vista previa y el borrador del comentario se conservan.
 
 | Ajuste | Valor predeterminado | Opciones |
 | --- | --- | --- |
@@ -132,7 +132,7 @@ Pulsa el lápiz junto al proyecto en el inicio o abre **Ajustes del proyecto (�
 | Concurrencia por proyecto | 1 responsable y 1 ejecutor por responsable | De 1 a 8 de cada tipo |
 | Concurrencia global | 2 responsables y 3 ejecutores | De 1 a 8 de cada tipo entre todos los proyectos de este Mac |
 
-Comprueba la conexión en **Ajustes de ejecución → Actualizar (실행 설정 → 새로고침)** antes de elegir el orquestador. Si cambias de agente, introduce el título y el ID del nuevo hilo. Elige por separado al responsable y a los ejecutores.
+Comprueba la conexión en **Ajustes del modelo → Actualizar (모델 설정 → 새로고침)** antes de elegir el orquestador. Si cambias de agente, introduce el título y el ID del nuevo hilo. Elige por separado al responsable y a los ejecutores.
 
 El modelo predeterminado de Gemini es **Gemini Neon High**. Si no figura en la lista del orquestador, se elige el primer modelo. El nombre del modelo incluye el esfuerzo de razonamiento. Hay tres formas de asignar ejecutores.
 
@@ -140,7 +140,7 @@ El modelo predeterminado de Gemini es **Gemini Neon High**. Si no figura en la l
 - **Prioridad (우선순위)** elige el primer ejecutor disponible de la lista.
 - **Mayor cuota restante (잔여량 우선)** toma el menor porcentaje restante de los límites conocidos de cada candidato y elige el candidato con el valor más alto. En caso de empate, gana el que recupere su cuota antes. Si se desconocen todas las cuotas, se usa el orden de la lista.
 
-En el inicio o en el proyecto, despliega **Concurrencia global (전체 동시 실행 한도)**, cambia los valores y pulsa **Guardar límites globales (전체 한도 저장)**. Los ajustes de modelo se aplican a los comentarios nuevos. Los límites se aplican al iniciar la siguiente tarea. Reducirlos no interrumpe las tareas en curso. Consulta los [ajustes y valores predeterminados](../../docs/registration.md).
+En **Ajustes globales (전체 설정)**, despliega **Concurrencia global (전체 동시 실행 한도)**, cambia los valores y pulsa **Guardar límites globales (전체 한도 저장)**. Los ajustes de modelo se aplican a las tareas nuevas. Los límites se aplican al iniciar la siguiente tarea. Reducirlos no interrumpe las tareas en curso. Consulta los [ajustes y valores predeterminados](../../docs/registration.md).
 
 ### Cuando una tarea queda en cola
 
@@ -154,7 +154,7 @@ Antes de iniciar un responsable o ejecutor, el servidor comprueba los límites d
 | Faltan ajustes nuevos | Puede seguir activo el servidor anterior a la compilación. Espera a que terminen las tareas, reinicia el servidor con la nueva versión y pulsa **Recargar aplicación (앱 새로고침)** en la parte superior del proyecto. |
 | No puedes comentar | Comprueba que el host y el puerto registrados coinciden con los del servidor y revisa los [métodos de conexión](../../docs/install.md). |
 | El código no cambia | Comprueba que el servidor y la ruta del repositorio corresponden al mismo proyecto y que los archivos están guardados en un commit de Git. |
-| Gemini está desconectado o se desconoce la cuota | Comprueba que `agy models` y `agy usage --json` responden y pulsa **Ajustes de ejecución → Actualizar (실행 설정 → 새로고침)**. |
+| Gemini está desconectado o se desconoce la cuota | Comprueba que `agy models` y `agy usage --json` responden y pulsa **Ajustes del modelo → Actualizar (모델 설정 → 새로고침)**. |
 | Entrega incierta (전달 불명) | Consulta primero el hilo vinculado. Cancela y reintenta solo si la solicitud no llegó. Consulta los [pasos de recuperación](../../integrations/codex/README.md#보관과-복구). |
 
 ## Desarrollo y verificación
