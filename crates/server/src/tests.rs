@@ -1298,6 +1298,100 @@ mod scheduler {
     }
 
     #[test]
+    fn cancelled_waiting_tasks_cannot_be_sent_delegated_or_resumed() {
+        let (_dir, c) = fixture();
+        let s = Store::open(&c.home, PORTS).unwrap();
+        let p = register(&s, &c);
+        let queued = s.enqueue(&p, &comment()).unwrap();
+        let id = queued["id"].as_str().unwrap();
+        let cancel = || {
+            let a = s.get(id).unwrap();
+            let event = a["events"].as_array().unwrap().last().unwrap();
+            let input = json!({"confirmed":true, "lastEventId":event["id"]});
+            let result = s.transaction(|db| db.cancel_task(id, &input)).unwrap();
+            assert_eq!(result["status"], "cancelled");
+            assert!(matches!(s.claim().unwrap(), Claim::Empty));
+            assert!(s.claim_notice().unwrap().is_none());
+            assert!(s.reserve(&ready()).unwrap().is_none());
+            assert_eq!(s.scheduler(&ready()).unwrap()["queue"], json!([]));
+        };
+        cancel();
+        s.transaction(|db| db.action(id, "retry")).unwrap();
+        let first = claim(&s);
+        s.busy(id, first.attempt).unwrap();
+        cancel();
+        s.transaction(|db| db.action(id, "retry")).unwrap();
+        let second = claim(&s);
+        cancel();
+        assert_eq!(delegate(&s, &second, json!({})).unwrap_err().0, 401);
+        s.transaction(|db| db.action(id, "retry")).unwrap();
+        let third = claim(&s);
+        delegate(&s, &third, json!({})).unwrap();
+        s.complete(&next(&s), Ok(json!({"question":"어떤 색인가요?"})))
+            .unwrap();
+        cancel();
+        assert_eq!(
+            delegate(&s, &third, json!({"answer":"파랑"}))
+                .unwrap_err()
+                .0,
+            401
+        );
+    }
+
+    #[test]
+    fn cancellation_skips_pending_jobs_and_waits_for_every_worker_across_restart() {
+        let (_dir, c) = fixture();
+        files(&c, &["src/a.ts", "src/b.ts", "src/c.ts"]);
+        let s = Store::open(&c.home, PORTS).unwrap();
+        let p = register(&s, &c);
+        limits(&s, &p, 1, 2);
+        let w = submit(&s, &p);
+        let lead = next(&s);
+        let id = &lead.task;
+        let confirm = |s: &Store| {
+            let a = s.get(id).unwrap();
+            json!({"confirmed":true,"lastEventId":a["events"].as_array().unwrap().last().unwrap()["id"]})
+        };
+        let stale = confirm(&s);
+        s.complete(&lead, Ok(batch(&["src/a.ts", "src/b.ts", "src/c.ts"])))
+            .unwrap();
+        let a = next(&s);
+        let b = next(&s);
+        assert_eq!(s.cancel_task(id, &stale).unwrap_err().0, 409);
+        assert_eq!(s.cancel_task(id, &json!({})).unwrap_err().0, 400);
+        let cancelled = s
+            .transaction(|db| db.cancel_task(id, &confirm(db)))
+            .unwrap();
+        assert_eq!(cancelled["status"], "cancelling");
+        assert!(s.authenticate(id, &auth(&w)).is_err());
+        assert_eq!(s.action(id, "retry").unwrap_err().0, 409);
+        assert_eq!(s.scheduler(&ready()).unwrap()["queue"], json!([]));
+        drop(s);
+        let s = Store::open(&c.home, PORTS).unwrap();
+        assert!(s.running().unwrap().iter().all(|job| job.cancelling));
+        s.complete(&a, Ok(edited("src/a.ts", "passed"))).unwrap();
+        assert_eq!(s.get(id).unwrap()["status"], "cancelling");
+        assert_eq!(s.get(id).unwrap()["files"], json!(["src/a.ts"]));
+        assert_eq!(s.scheduler(&ready()).unwrap()["activeLeads"], 1);
+        s.complete(&b, Ok(edited("src/b.ts", "passed"))).unwrap();
+        assert_eq!(s.get(id).unwrap()["status"], "cancelled");
+        assert_eq!(s.get(id).unwrap()["files"], json!(["src/a.ts", "src/b.ts"]));
+        assert_eq!(s.scheduler(&ready()).unwrap()["activeLeads"], 0);
+        assert!(s.reserve(&ready()).unwrap().is_none());
+        assert!(s.claim_notice().unwrap().is_none());
+        s.transaction(|db| db.action(id, "retry")).unwrap();
+        let retry = claim(&s);
+        delegate(&s, &retry, json!({})).unwrap();
+        s.complete(&b, Err(INTERNAL)).unwrap();
+        assert_eq!(s.get(id).unwrap()["status"], "in_progress");
+        let cancelled = s
+            .transaction(|db| db.cancel_task(id, &confirm(db)))
+            .unwrap();
+        assert_eq!(cancelled["status"], "cancelled");
+        assert!(s.reserve(&ready()).unwrap().is_none());
+    }
+
+    #[test]
     fn siblings_drain_before_question_and_answer_resumes_correct_phase() {
         let (_dir, c) = fixture();
         files(&c, &["src/a.ts", "src/b.ts", "src/c.ts"]);

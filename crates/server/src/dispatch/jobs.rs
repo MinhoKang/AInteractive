@@ -13,11 +13,16 @@ fn jobs_dir(home: &Path, task: &str, attempt: i64, id: &str) -> Result<PathBuf> 
     Ok(task.join("jobs"))
 }
 
-pub fn selected(home: &Path, task: &str, attempt: i64, id: &str) -> Result<Value> {
+fn job_dir(home: &Path, task: &str, attempt: i64, id: &str) -> Result<PathBuf> {
     let jobs = jobs_dir(home, task, attempt, id)?;
     private_dir(&jobs)?;
     let dir = jobs.join(id);
     private_dir(&dir)?;
+    Ok(dir)
+}
+
+pub fn selected(home: &Path, task: &str, attempt: i64, id: &str) -> Result<Value> {
+    let dir = job_dir(home, task, attempt, id)?;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -99,26 +104,62 @@ pub(crate) fn exited(job: &Job, record: &Value) -> bool {
     record["name"] == job.name()
         && record["cwd"] == job.root
         && record["state"] == "finished"
-        && record["exit_code"].is_i64()
+        && (record["exit_code"].is_i64() || record["signal"].is_i64())
 }
 
-pub async fn stopped(job: &Job) -> bool {
-    let Ok(Ok(bytes)) = timeout(
+async fn terminal(action: &str, target: &str) -> Result<Value> {
+    let bytes = timeout(
         Duration::from_secs(3),
-        run("hc", &["get", &job.name(), "--json"], true),
+        run("hc", &[action, target, "--json"], true),
     )
     .await
-    else {
-        return false;
-    };
-    serde_json::from_slice(&bytes).is_ok_and(|value| exited(job, &value))
+    .map_err(|_| INTERNAL)??;
+    serde_json::from_slice(&bytes).map_err(|_| INTERNAL)
+}
+
+// Mark every sibling before waiting on any terminal, even when hc is unavailable.
+pub fn mark_cancel(config: &Config, job: &Job) -> Result<()> {
+    let dir = job_dir(&config.home, &job.task, job.attempt, &job.id)?;
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join(".cancel"))
+    {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub async fn stopped(config: &Config, job: &Job) -> Result<bool> {
+    let record = terminal("get", &job.name()).await?;
+    if !job.cancelling || record["state"] != "live" {
+        return Ok(exited(job, &record));
+    }
+    let dir = job_dir(&config.home, &job.task, job.attempt, &job.id)?;
+    let worker = config.cli.with_file_name("ai-worker");
+    if record["name"] != job.name()
+        || record["cwd"] != job.root
+        || record["argv"] != json!([worker, dir, job.root])
+    {
+        return Ok(false);
+    }
+    // Never interrupt a worker once it has started applying a patch.
+    if job.kind == "worker"
+        && (!dir.join(".cancel").try_exists()?
+            || dir.join(".applying").try_exists()?
+            || dir.join("edits.json").try_exists()?)
+    {
+        return Ok(false);
+    }
+    let address = record["address"].as_str().ok_or(INTERNAL)?;
+    let result = terminal("kill", address).await?;
+    Ok(exited(job, &result))
 }
 
 pub fn read_result(config: &Config, job: &Job) -> Result<Option<Result<Value>>> {
-    let jobs = jobs_dir(&config.home, &job.task, job.attempt, &job.id)?;
-    private_dir(&jobs)?;
-    let dir = jobs.join(&job.id);
-    private_dir(&dir)?;
+    let dir = job_dir(&config.home, &job.task, job.attempt, &job.id)?;
     match dir.join("failed").symlink_metadata() {
         Ok(meta)
             if meta.is_file()

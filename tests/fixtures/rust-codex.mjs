@@ -34,6 +34,17 @@ const checks = [
 ];
 
 if (tool === "hc") {
+  if (expected.holdWorker && ["get", "kill"].includes(args[0])) {
+    const job = read("live.json");
+    const kill = args[0] === "kill";
+    assert.deepEqual(args.slice(1), [kill ? job.address : job.name, "--json"]);
+    if (kill) {
+      assert(statSync(join(job.argv[1], ".cancel")).isFile());
+      Object.assign(job, { state: "finished", exit_code: null, signal: 1 });
+    }
+    console.log(JSON.stringify(job));
+    process.exit(0);
+  }
   assert.equal(args[0], "run");
   const separator = args.indexOf("--");
   assert(separator > 0);
@@ -59,6 +70,13 @@ if (tool === "hc") {
   } else {
     assert.equal(role, "worker");
     assert.deepEqual(request.files, files);
+    if (expected.holdWorker) {
+      write(join(home, "live.json"), {
+        name: args[args.indexOf("--name") + 1], cwd: root, state: "live",
+        address: "t1", argv: [exe, dir, root],
+      });
+      process.exit(0);
+    }
     const { agent, model, effort } = execution.workers[0];
     const gemini = agent === "gemini";
     const mode = execution.mode === "usage" ? "잔여량 우선 선택" : "고정 실행";
@@ -186,5 +204,5 @@ if (notice) {
     signal: AbortSignal.timeout(5000),
   });
   assert.equal(response.status, 401);
-  run("delegate");
+  if (!expected.holdDelivery) run("delegate");
 }

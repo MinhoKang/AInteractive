@@ -14,7 +14,8 @@ use uuid::Uuid;
 mod scheduler;
 pub use scheduler::Job;
 
-const ACTIVE: &str = "('dispatched','uncertain','in_progress','needs_input','verifying')";
+const ACTIVE: &str =
+    "('dispatched','uncertain','in_progress','needs_input','verifying','cancelling')";
 const MISSING: Error = Error(404, "작업을 찾을 수 없습니다.");
 fn orchestrator(project: &Value) -> &str {
     project["execution"]["orchestrator"]["agent"]
@@ -293,7 +294,7 @@ impl Store {
                 ));
             }
             if old["threadId"] != p["threadId"] && self.0.prepare(
-                "SELECT 1 FROM tasks WHERE projectId=? AND status NOT IN ('failed','resolved')"
+                "SELECT 1 FROM tasks WHERE projectId=? AND status NOT IN ('failed','resolved','cancelled')"
             )?.exists([id])? {
                 return Err(Error(
                     409,
@@ -401,7 +402,7 @@ impl Store {
                    AND (json_extract(q.data,'$.workflowVersion') IS NOT 3 OR
                     json_extract(t.data,'$.workflowVersion') IS NOT 3))
                    OR (t.status='dispatched' AND json_extract(t.snapshot,'$.threadId')=json_extract(q.snapshot,'$.threadId'))))
-                 AND NOT EXISTS (SELECT 1 FROM deliveries WHERE task=q.id AND status='queued' AND retry_at>?)
+                 AND NOT EXISTS (SELECT 1 FROM deliveries WHERE task=q.id AND state='busy' AND retry_at>?)
                  ORDER BY q.rowid LIMIT 1"
             );
             let row: Option<(Value, Value, i64)> =
@@ -591,10 +592,10 @@ impl Store {
             .execute("UPDATE tasks SET digest=NULL WHERE id=?", [id])?;
         Ok(())
     }
-    pub fn cancel(&self, id: &str, input: &Value) -> Result<Value> {
+    fn confirmed_task(&self, id: &str, input: &Value, missing: Error) -> Result<Value> {
         fields(input, "confirmed lastEventId")?;
         if input["confirmed"] != true || input["lastEventId"].as_str().is_none_or(str::is_empty) {
-            return Err(Error(400, "미접수 여부를 먼저 확인하세요."));
+            return Err(missing);
         }
         let a = self.get(id)?;
         if a["events"]
@@ -607,6 +608,10 @@ impl Store {
                 "진행 기록이 변경되었습니다. 최신 상태를 확인하세요.",
             ));
         }
+        Ok(a)
+    }
+    pub fn cancel(&self, id: &str, input: &Value) -> Result<Value> {
+        let a = self.confirmed_task(id, input, Error(400, "미접수 여부를 먼저 확인하세요."))?;
         if !matches!(a["status"].as_str(), Some("dispatched" | "uncertain"))
             || a.get("terminalId").is_some()
         {
@@ -628,7 +633,7 @@ impl Store {
             ("reopen", "resolved") => {
                 self.change(a, "review_required", "다시 확인을 요청했습니다.")
             }
-            ("retry", "failed") => {
+            ("retry", "failed" | "cancelled") => {
                 version(&a)?;
                 let snapshot =
                     self.0

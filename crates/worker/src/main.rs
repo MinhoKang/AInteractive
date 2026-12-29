@@ -316,6 +316,13 @@ fn edit(
             Ok(Outcome::Question)
         }
         ValidatedProposal::Edits { plans, summary } => {
+            if let Some(dir) = marker {
+                write_once(dir, ".applying", "")?;
+                ensure!(
+                    !patch::exists_nofollow(&dir_path.join(".cancel"))?,
+                    "작업 취소"
+                );
+            }
             let applied = patch::apply_v2(dir_path, root, prior, plans)?;
             let summary_text = safe_summary(summary.as_deref(), &applied.files);
             let out = json!({

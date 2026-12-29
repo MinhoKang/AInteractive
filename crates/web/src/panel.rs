@@ -89,18 +89,34 @@ impl Workspace {
         if self.busy {
             return;
         }
-        let body = match (action, a.status) {
+        let confirmation = match (action, a.status) {
             ("resolve", Status::ReviewRequired)
             | ("reopen", Status::Resolved)
-            | ("retry", Status::Failed) => None,
+            | ("retry", Status::Failed | Status::Cancelled) => None,
+            ("cancel-task", status) if a.can_cancel() => Some(t(match status {
+                Status::Queued => "대기 중인 작업을 취소할까요?",
+                Status::Dispatched => {
+                    "접수 대기 중인 작업을 취소할까요? 이미 보낸 메시지는 대화에 남습니다."
+                }
+                _ => "작업을 취소할까요? 이미 적용된 변경 사항은 유지됩니다.",
+            })),
             ("cancel-delivery", Status::Dispatched | Status::Uncertain)
                 if a.terminal_id.is_none() =>
             {
-                let Some(event) = a.events.last() else { return };
-                if !window().confirm_with_message(t("연결된 대화에서 이 작업이 접수되지 않은 것을 확인했나요?\n전달을 취소하면 이번 요청은 더 이상 접수할 수 없습니다. 다시 보내려면 취소 후 재시도를 눌러 주세요.")).unwrap_or(false) {return;}
-                Some(json!({"confirmed":true,"lastEventId":event.id}))
+                Some(t(
+                    "연결된 대화에서 이 작업이 접수되지 않은 것을 확인했나요?\n전달을 취소하면 이번 요청은 더 이상 접수할 수 없습니다. 다시 보내려면 취소 후 재시도를 눌러 주세요.",
+                ))
             }
             _ => return,
+        };
+        let body = if let Some(message) = confirmation {
+            let Some(event) = a.events.last() else { return };
+            if !window().confirm_with_message(message).unwrap_or(false) {
+                return;
+            }
+            Some(json!({"confirmed":true,"lastEventId":event.id}))
+        } else {
+            None
         };
         self.save(
             generation,
@@ -433,7 +449,10 @@ impl Workspace {
         if a.status == Status::NeedsInput {
             add(&el, "p", "", t("연결된 대화에서 질문에 답해 주세요."));
         }
-        if matches!(a.status, Status::Dispatched | Status::Uncertain) && a.terminal_id.is_none() {
+        if !a.can_cancel()
+            && matches!(a.status, Status::Dispatched | Status::Uncertain)
+            && a.terminal_id.is_none()
+        {
             add(
                 &el,
                 "p",
@@ -451,12 +470,21 @@ impl Workspace {
         let foot = add(&el, "div", "row flex-wrap task-footer", "");
         add(&foot, "small", "grow", &date(a.created_at));
         match a.status {
+            _ if a.can_cancel() => {
+                button(
+                    &foot,
+                    "cancel-task",
+                    "x",
+                    t("작업 취소"),
+                    self.busy || a.events.is_empty(),
+                );
+            }
             Status::ReviewRequired => button(&foot, "resolve", "check", t("작업 완료"), self.busy)
                 .set_class_name("outlined"),
             Status::Resolved => {
                 button(&foot, "reopen", "rotate-ccw", t("작업 재개"), self.busy);
             }
-            Status::Failed => {
+            Status::Failed | Status::Cancelled => {
                 button(&foot, "retry", "rotate-ccw", t("재시도"), self.busy);
             }
             _ => {}

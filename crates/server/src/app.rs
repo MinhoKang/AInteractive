@@ -100,6 +100,7 @@ pub struct App {
     sampled: AtomicU64,
     updates: watch::Sender<()>,
     wake: Notify,
+    cancel: Notify,
 }
 impl App {
     pub fn new(config: Config) -> Result<Arc<Self>> {
@@ -115,6 +116,7 @@ impl App {
             sampled: AtomicU64::new(0),
             updates: watch::channel(()).0,
             wake: Notify::new(),
+            cancel: Notify::new(),
         }))
     }
     pub fn router(self: &Arc<Self>, web: bool) -> Router {
@@ -258,13 +260,28 @@ impl App {
         }
     }
     async fn recover(&self) {
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
         loop {
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            let cancelling = tokio::select! {
+                _ = interval.tick() => false,
+                _ = self.cancel.notified() => true,
+            };
             let Ok(jobs) = self.store().and_then(|s| s.running()) else {
                 continue;
             };
-            for job in jobs {
-                if dispatch::jobs::stopped(&job).await {
+            for job in jobs
+                .iter()
+                .filter(|job| job.cancelling && job.kind == "worker")
+            {
+                if dispatch::jobs::mark_cancel(&self.config, job).is_err() {
+                    eprintln!("워커에 취소 요청을 기록하지 못했습니다.");
+                }
+            }
+            for job in jobs.into_iter().filter(|job| !cancelling || job.cancelling) {
+                if dispatch::jobs::stopped(&self.config, &job)
+                    .await
+                    .unwrap_or(false)
+                {
                     // A worker may publish between the previous poll and its exit.
                     if self.finish_exited(&job).is_ok() {
                         self.updates.send_replace(());
@@ -457,6 +474,7 @@ impl App {
             ("POST", ["api", "projects", id, "annotations"]) => db.enqueue(id, &input),
             ("PATCH", ["api", "annotations", id]) => db.retarget(id, &input),
             ("POST", ["api", "annotations", id, "cancel-delivery"]) => db.cancel(id, &input),
+            ("POST", ["api", "annotations", id, "cancel-task"]) => db.cancel_task(id, &input),
             (
                 "POST",
                 [
@@ -472,6 +490,9 @@ impl App {
             }
             _ => Err(NOT_FOUND),
         })?;
+        if value["status"] == "cancelling" {
+            self.cancel.notify_one();
+        }
         self.updates.send_replace(());
         self.wake.notify_one();
         Ok(Json(value).into_response())

@@ -1262,6 +1262,51 @@ async function smoke() {
   await saveReviewShot("home.png");
   await recent.click();
   await expect(page.locator("article.active")).toHaveAttribute("data-id",id);
+  await expect(button(card, "작업 취소")).toHaveCount(0);
+  const submitTask = async (p, body) => {
+    const task = { id: randomUUID(), target, body };
+    const status = await page.evaluate(async ({ path, task }) => {
+      const { csrf } = await (await fetch("/api/health")).json();
+      return (await fetch(path, {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" },
+        body: JSON.stringify(task),
+      })).status;
+    }, { path: "/api/projects/" + p.id + "/annotations", task });
+    assert.equal(status, 200);
+    return card.filter({ hasText: body });
+  };
+  const runningBody = "실행 중 취소 확인";
+  writeFileSync(join(home, "expected.json"), JSON.stringify({ ...project, body: runningBody, holdWorker: true }));
+  const running = await submitTask(project, runningBody);
+  await expect.poll(() => existsSync(join(home, "live.json"))).toBe(true);
+  await running.locator(".summary").click();
+  const cancel = button(running, "작업 취소");
+  page.once("dialog", (d) => d.dismiss());
+  await cancel.click();
+  await expect(cancel).toBeEnabled();
+  page.once("dialog", (d) => d.accept());
+  await cancel.click();
+  await expect(running.locator(".badge")).toHaveText("취소됨");
+  await expect(cancel).toHaveCount(0);
+  await expect(button(running, "재시도")).toBeEnabled();
+  assert.equal((await get("/api/scheduler")).activeWorkers, 0);
+
+  const other = projects[1];
+  await page.goto(web + "/projects/" + other.id);
+  const pendingBody = "접수 전 취소 확인";
+  writeFileSync(join(home, "expected.json"), JSON.stringify({ ...other, body: pendingBody, holdDelivery: true }));
+  const pending = await submitTask(other, pendingBody);
+  await expect(pending.locator(".badge")).toHaveText("접수 대기");
+  const queued = await submitTask(other, "전달 전 취소 확인");
+  await expect(queued.locator(".badge")).toHaveText("전달 대기");
+  for (const entry of [queued, pending]) {
+    await entry.locator(".summary").click();
+    page.once("dialog", (d) => d.accept());
+    await button(entry, "작업 취소").click();
+    await expect(entry.locator(".badge")).toHaveText("취소됨");
+    await expect(button(entry, "재시도")).toBeEnabled();
+  }
   console.log("검토용 임시 스크린샷:", reviewShots.join(", "));
 }
 

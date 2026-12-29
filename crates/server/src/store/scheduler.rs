@@ -12,6 +12,7 @@ pub struct Job {
     pub root: String,
     pub kind: String,
     pub request: Value,
+    pub cancelling: bool,
 }
 
 impl Job {
@@ -197,7 +198,7 @@ impl Store {
         let mut snapshot = self.queue(resource, false)?.0;
         let mut active = Vec::new();
         let mut stmt=self.0.prepare(
-            "SELECT j.id,j.task,j.attempt,j.kind,j.state,t.snapshot FROM jobs j
+            "SELECT j.id,j.task,j.attempt,j.kind,j.state,t.snapshot,t.status='cancelling' FROM jobs j
              JOIN tasks t ON t.id=j.task AND j.attempt=t.attempt JOIN leads l ON l.task=t.id
              WHERE l.admitted AND (j.state IN ('running','unknown') OR j.rowid=(
                SELECT max(k.rowid) FROM jobs k WHERE k.task=t.id AND k.attempt=t.attempt AND k.kind!='worker' AND k.started IS NOT NULL))
@@ -228,6 +229,7 @@ impl Store {
                     })
                 });
             let status = match (state.as_str(), kind.as_str()) {
+                _ if row.get::<_, bool>(6)? => "취소 중",
                 ("unknown", _) => "실행 여부 확인 대기",
                 ("running", "worker") if selected.is_none() => "워커 선택 대기",
                 ("running", "worker") => "수정 중",
@@ -346,6 +348,7 @@ impl Store {
                 kind,
                 root,
                 request,
+                cancelling: false,
             };
             self.0.execute(
                 "UPDATE leads SET admitted=1,held=(scope!='[]') WHERE task=?",
@@ -459,11 +462,49 @@ impl Store {
         Ok(())
     }
 
+    pub fn cancel_task(&self, id: &str, input: &Value) -> Result<Value> {
+        let a = self.confirmed_task(id, input, INVALID)?;
+        let cancellable = match a["status"].as_str() {
+            Some("queued" | "dispatched") => a.get("terminalId").is_none(),
+            Some("in_progress" | "verifying" | "needs_input") => true,
+            _ => false,
+        };
+        if version(&a)? != 3 || !cancellable {
+            return Err(Error(409, "현재 상태에서는 요청을 처리할 수 없습니다."));
+        }
+        self.revoke(id)?;
+        self.0.execute(
+            "UPDATE jobs SET state='skipped' WHERE task=? AND state='waiting'",
+            [id],
+        )?;
+        self.cancel_progress(id, a)
+    }
+
+    fn cancel_progress(&self, id: &str, a: Value) -> Result<Value> {
+        if self
+            .0
+            .prepare("SELECT 1 FROM jobs WHERE task=? AND state IN ('running','unknown')")?
+            .exists([id])?
+        {
+            if a["status"] == "cancelling" {
+                return self.save(a);
+            }
+            return self.change(a, "cancelling", "실행 중인 작업이 종료되기를 기다립니다.");
+        }
+        self.0
+            .execute("UPDATE leads SET admitted=0,held=0 WHERE task=?", [id])?;
+        self.change(
+            a,
+            "cancelled",
+            "작업을 취소했습니다. 이미 적용된 변경 사항은 유지됩니다.",
+        )
+    }
+
     pub fn running(&self) -> Result<Vec<Job>> {
         Ok(self
             .0
             .prepare(
-                "SELECT j.id,j.task,j.attempt,t.root,j.kind,j.payload FROM jobs j
+                "SELECT j.id,j.task,j.attempt,t.root,j.kind,j.payload,t.status='cancelling' FROM jobs j
              JOIN tasks t ON t.id=j.task AND t.attempt=j.attempt
              WHERE j.state IN ('running','unknown') ORDER BY j.rowid",
             )?
@@ -475,6 +516,7 @@ impl Store {
                     root: r.get(3)?,
                     kind: r.get(4)?,
                     request: r.get(5)?,
+                    cancelling: r.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -491,6 +533,9 @@ impl Store {
                 [id],
                 |r| r.get(0),
             )?;
+            if a["status"] == "cancelling" {
+                return Ok(true);
+            }
             let status = if a["status"] == "verifying" {
                 "verifying"
             } else {
@@ -527,6 +572,14 @@ impl Store {
                 params![job.task,job.attempt],|r|Ok((r.get(0)?,r.get(1)?)),
             )?;
             let outcome=result.and_then(|v| validate_result(job,v,&project,scope.clone()));
+            // Keep the file list for edits that finished during cancellation, but never advance.
+            if a["status"] == "cancelling" {
+                if let Ok(Outcome::Edited(_, hashes)) = outcome {
+                    record_files(&mut a, &hashes)?;
+                }
+                s.cancel_progress(&job.task, a)?;
+                return Ok(());
+            }
             match outcome {
                 Err(_) => s.stop_job(job,a,"failed",FAILED),
                 Ok(Outcome::Question(q))=>s.stop_job(job,a,"needs_input",&q),
@@ -552,10 +605,7 @@ impl Store {
                         "SELECT failures FROM leads WHERE task=?",[&job.task],|r|r.get(0),
                     )?;
                     update_failures(&mut failures,&hashes,&worker["checks"])?;
-                    let files=a["files"].as_array_mut().ok_or(INTERNAL)?;
-                    for path in hashes.as_object().ok_or(INTERNAL)?.keys() {
-                        if !files.contains(&json!(path)) {files.push(json!(path));}
-                    }
+                    record_files(&mut a,&hashes)?;
                     a["terminalId"]=json!(job.name());
                     a["worker"]=worker;
                     s.0.execute(
@@ -656,6 +706,16 @@ enum Outcome {
     Batch(Vec<Value>, Value),
     Edited(Value, Value),
     Review(String, Value),
+}
+
+fn record_files(a: &mut Value, hashes: &Value) -> Result<()> {
+    let files = a["files"].as_array_mut().ok_or(INTERNAL)?;
+    for path in hashes.as_object().ok_or(INTERNAL)?.keys() {
+        if !files.contains(&json!(path)) {
+            files.push(json!(path));
+        }
+    }
+    Ok(())
 }
 
 fn validate_result(job: &Job, mut v: Value, project: &Value, mut scope: Value) -> Result<Outcome> {

@@ -370,6 +370,8 @@ pub enum Status {
     InProgress,
     NeedsInput,
     Verifying,
+    Cancelling,
+    Cancelled,
     Failed,
     Uncertain,
     ReviewRequired,
@@ -433,6 +435,8 @@ impl Status {
             Self::InProgress => ("in_progress", t("작업 중")),
             Self::NeedsInput => ("needs_input", t("답변 필요")),
             Self::Verifying => ("verifying", t("검증 중")),
+            Self::Cancelling => ("cancelling", t("취소 중")),
+            Self::Cancelled => ("cancelled", t("취소됨")),
             Self::Failed => ("failed", t("실패")),
             Self::Uncertain => ("uncertain", t("전달 불명")),
             Self::ReviewRequired => ("review_required", t("검토 필요")),
@@ -529,6 +533,17 @@ pub struct Annotation {
     pub workflow_version: Option<u32>,
     #[serde(default)]
     pub round: Option<u64>,
+}
+
+impl Annotation {
+    pub fn can_cancel(&self) -> bool {
+        self.workflow_version == Some(3)
+            && match self.status {
+                Status::Queued | Status::Dispatched => self.terminal_id.is_none(),
+                Status::InProgress | Status::Verifying | Status::NeedsInput => true,
+                _ => false,
+            }
+    }
 }
 
 #[derive(Default, Deserialize)]
